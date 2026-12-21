@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.nobrain.hollowtube.R
 import com.nobrain.hollowtube.data.auth.AuthState
+import com.nobrain.hollowtube.data.auth.YouTubeAccountProfile
 import com.nobrain.hollowtube.data.auth.YouTubeSession
 import com.nobrain.hollowtube.ui.theme.HollowTubeTheme
 
@@ -49,8 +50,12 @@ import com.nobrain.hollowtube.ui.theme.HollowTubeTheme
 fun ProfileScreen(
     contentPadding: PaddingValues,
     authState: AuthState,
+    availableProfiles: List<YouTubeAccountProfile>,
+    isRefreshingProfiles: Boolean,
     onSignInClick: () -> Unit,
     onSignOutClick: () -> Unit,
+    onProfileSelected: (YouTubeAccountProfile) -> Unit,
+    onRefreshProfiles: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -65,6 +70,12 @@ fun ProfileScreen(
                 SignedInAccountCard(
                     session = authState.session,
                     onSignOutClick = onSignOutClick,
+                )
+                AccountProfilesCard(
+                    profiles = availableProfiles,
+                    isRefreshing = isRefreshingProfiles,
+                    onProfileSelected = onProfileSelected,
+                    onRefresh = onRefreshProfiles,
                 )
             }
 
@@ -101,6 +112,128 @@ fun ProfileScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountProfilesCard(
+    profiles: List<YouTubeAccountProfile>,
+    isRefreshing: Boolean,
+    onProfileSelected: (YouTubeAccountProfile) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.auth_profiles_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (profiles.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.auth_profiles_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = onRefresh,
+                    enabled = !isRefreshing,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = stringResource(
+                            if (isRefreshing) R.string.auth_profiles_loading
+                            else R.string.action_retry,
+                        ),
+                    )
+                }
+            } else {
+                profiles.forEach { profile ->
+                    Surface(
+                        onClick = { onProfileSelected(profile) },
+                        enabled = !profile.isSelected && !isRefreshing,
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (profile.isSelected) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (!profile.avatarUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = profile.avatarUrl,
+                                        contentDescription = profile.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape),
+                                    )
+                                } else {
+                                    Text(
+                                        text = profile.initials,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = profile.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                val subtitle = profile.handle ?: profile.byline
+                                if (!subtitle.isNullOrBlank()) {
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (profile.isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = stringResource(R.string.auth_profile_selected),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -302,8 +435,12 @@ private fun ProfileSignedOutPreview() {
         ProfileScreen(
             contentPadding = PaddingValues(16.dp),
             authState = AuthState.SignedOut,
+            availableProfiles = emptyList(),
+            isRefreshingProfiles = false,
             onSignInClick = {},
             onSignOutClick = {},
+            onProfileSelected = {},
+            onRefreshProfiles = {},
         )
     }
 }
@@ -323,8 +460,12 @@ private fun ProfileSignedInPreview() {
                     accountHandle = "@example",
                 ),
             ),
+            availableProfiles = emptyList(),
+            isRefreshingProfiles = false,
             onSignInClick = {},
             onSignOutClick = {},
+            onProfileSelected = {},
+            onRefreshProfiles = {},
         )
     }
 }

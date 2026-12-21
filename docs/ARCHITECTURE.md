@@ -28,15 +28,17 @@ app/src/main/java/com/nobrain/hollowtube/
         ├── upload/UploadScreen.kt
         ├── notifications/NotificationsScreen.kt
         ├── search/SearchScreen.kt
-        └── profile/ProfileScreen.kt
+        ├── profile/ProfileScreen.kt
+        └── player/VideoPlayerScreen.kt
 ```
 
 ## Дизайн-система: Material 3 Expressive
 
 - **Тема:** `HollowTubeTheme` використовує `MaterialExpressiveTheme` з `MotionScheme.expressive()`.
-- **Кольори:** за замовчуванням увімкнена нейтральна темна/світла палітра (`dynamicColor = false`), щоб плаваючі пілюлі (`surfaceContainerHigh`) та активний індикатор (`secondaryContainer`) відповідали задуманому контрастному вигляду. Динамічні кольори Android 12+ можна увімкнути через параметр `dynamicColor = true`.
+- **Кольори:** на Android 12+ за замовчуванням використовуються динамічні кольори системи (`dynamicColor = true`) для світлої й темної тем. На старіших версіях Android використовуються вбудовані палітри додатка.
 - **Анімації:**
   - `AnimatedContent` для плавної зміни заголовка у `FloatingTopBar`.
+  - Весняні переходи елементів керування та плавне приховування панелі у відеоплеєрі.
   - `animateContentSize` + `AnimatedVisibility` з `MaterialTheme.motionScheme.fastSpatialSpec()` / `defaultSpatialSpec()` для експресивного розкриття активної вкладки у `FloatingBottomBar`.
   - `animateColorAsState` з `MaterialTheme.motionScheme.defaultEffectsSpec()` для переходів кольору кнопок і вкладок.
 
@@ -56,9 +58,13 @@ flowchart TD
     BottomBar --> Shorts["shorts (Shorts)"]
     BottomBar --> Library["library (Бібліотека)"]
     BottomBar --> Upload["upload (Завантажити відео)"]
+    Home --> Player["player (Відеоплеєр)"]
 ```
 
 Усі переходи між верхніми розділами виконуються з `launchSingleTop = true`, `saveState = true` та `restoreState = true` для збереження стану прокрутки та уникнення дублікатів у back stack.
+Відео відтворюється вбудованим Media3/ExoPlayer: аудіо- й відеопотоки YouTube завантажуються окремими перевіреними HTTP-діапазонами, а Compose відображає експресивні керування та метадані. На Android Emulator використовується програмний декодер H.264, оскільки емуляторний декодер може некоректно обробляти MP4.
+На екрані профілю можна перемикатися між YouTube-ідентичностями поточного Google-акаунта; активний `pageId` застосовується до запитів InnerTube та оновлює персональну стрічку.
+Бібліотека завантажує історію перегляду та списки відтворення через InnerTube, показує їх у горизонтальній каруселі й експресивних картках та відкриває окремий екран вмісту плейлиста.
 
 ## Edge-to-Edge та відступи
 
@@ -67,7 +73,6 @@ flowchart TD
 
 ## Подальший розвиток (Roadmap)
 
-- Реалізація стрічки відео та плеєра на `HomeScreen`.
 - Вертикальний `HorizontalPager` / `VerticalPager` для `ShortsScreen`.
 - Пошукова строка з історією та фільтрами на `SearchScreen`.
 - Мережевий шар, кешування та ViewModel/StateFlow (DI, репозиторії).

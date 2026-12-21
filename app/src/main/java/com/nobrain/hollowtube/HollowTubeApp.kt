@@ -1,16 +1,17 @@
 package com.nobrain.hollowtube
 
-import android.content.Intent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -24,14 +25,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.nobrain.hollowtube.data.auth.AuthRepository
 import com.nobrain.hollowtube.data.auth.AuthState
+import com.nobrain.hollowtube.data.auth.YouTubeAccountProfile
 import com.nobrain.hollowtube.data.innertube.HomeFeedState
 import com.nobrain.hollowtube.data.innertube.InnerTubeClient
+import com.nobrain.hollowtube.data.innertube.LibraryPlaylist
+import com.nobrain.hollowtube.data.innertube.LibraryState
+import com.nobrain.hollowtube.data.innertube.PlaylistState
+import com.nobrain.hollowtube.data.innertube.YouTubeLibrary
+import com.nobrain.hollowtube.data.innertube.VideoItem
+import com.nobrain.hollowtube.ui.screens.player.InAppMiniPlayer
+import androidx.media3.exoplayer.ExoPlayer
 import com.nobrain.hollowtube.ui.components.FloatingBottomBar
 import com.nobrain.hollowtube.ui.components.FloatingTopBar
 import com.nobrain.hollowtube.ui.navigation.HollowTubeDestination
@@ -57,10 +65,23 @@ fun HollowTubeApp(
     val coroutineScope = rememberCoroutineScope()
     val authRepository = remember(context) { AuthRepository(context) }
     val authState by authRepository.authState.collectAsState()
+    val availableProfiles by authRepository.availableProfiles.collectAsState()
     val currentSession = (authState as? AuthState.SignedIn)?.session
 
     var homeFeedState by remember { mutableStateOf<HomeFeedState>(HomeFeedState.Loading) }
+    var libraryState by remember { mutableStateOf<LibraryState>(LibraryState.Loading) }
+    var playlistState by remember { mutableStateOf<PlaylistState?>(null) }
     var isHomeFeedRefreshing by remember { mutableStateOf(false) }
+    var isRefreshingProfiles by remember { mutableStateOf(false) }
+    var selectedVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var activePlaybackVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var activePlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+    var isMiniPlayerVisible by remember { mutableStateOf(false) }
+    var isLibraryDetailOpen by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose { activePlayer?.release() }
+    }
 
     val loadHomeFeed: (Boolean) -> Unit = { pullToRefresh ->
         coroutineScope.launch {
@@ -88,16 +109,41 @@ fun HollowTubeApp(
         }
     }
 
-    // Оновлюємо дані профілю, якщо в збереженій сесії ще немає імені або аватара
-    LaunchedEffect(currentSession?.sapisid) {
-        authRepository.refreshAccountInfoIfNeeded()
+    val loadLibrary: () -> Unit = {
+        coroutineScope.launch {
+            val session = currentSession
+            if (session == null) {
+                libraryState = LibraryState.Success(YouTubeLibrary())
+            } else {
+                libraryState = LibraryState.Loading
+                val result = withContext(Dispatchers.IO) {
+                    InnerTubeClient.fetchLibrary(session)
+                }
+                libraryState = result.fold(
+                    onSuccess = { LibraryState.Success(it) },
+                    onFailure = { LibraryState.Error(it.message ?: "Unknown error") },
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(currentSession?.sapisid, currentSession?.pageId, currentSession?.dataSyncId) {
+        isRefreshingProfiles = currentSession != null
+        try {
+            authRepository.refreshAccountInfoAndProfiles()
+        } finally {
+            isRefreshingProfiles = false
+        }
         loadHomeFeed(false)
+        loadLibrary()
     }
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = HollowTubeDestination.fromRoute(backStackEntry?.destination?.route)
-    val showChrome = currentDestination != HollowTubeDestination.Login
+    val showChrome = currentDestination != HollowTubeDestination.Login &&
+        currentDestination != HollowTubeDestination.Player &&
+        !(currentDestination == HollowTubeDestination.Library && isLibraryDetailOpen)
 
     val navigateSingleTop: (HollowTubeDestination) -> Unit = { destination ->
         navController.navigate(destination.route) {
@@ -107,6 +153,44 @@ fun HollowTubeApp(
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    val openVideo: (VideoItem) -> Unit = { video ->
+        if (activePlaybackVideo?.id != video.id) {
+            activePlayer?.release()
+            activePlayer = null
+            activePlaybackVideo = null
+        }
+        selectedVideo = video
+        isMiniPlayerVisible = false
+        if (currentDestination != HollowTubeDestination.Player) {
+            navController.navigate(HollowTubeDestination.Player.route)
+        }
+    }
+    val minimizePlayer: () -> Unit = {
+        if (activePlayer != null) {
+            isMiniPlayerVisible = true
+        } else {
+            selectedVideo = null
+            activePlaybackVideo = null
+        }
+        navController.popBackStack()
+    }
+    val expandMiniPlayer: () -> Unit = {
+        activePlaybackVideo?.let { video ->
+            selectedVideo = video
+            isMiniPlayerVisible = false
+            navController.navigate(HollowTubeDestination.Player.route) {
+                launchSingleTop = true
+            }
+        }
+    }
+    val closeMiniPlayer: () -> Unit = {
+        isMiniPlayerVisible = false
+        selectedVideo = null
+        activePlaybackVideo = null
+        activePlayer?.release()
+        activePlayer = null
     }
 
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -119,66 +203,140 @@ fun HollowTubeApp(
         bottom = navBarBottomPadding + FloatingBottomBarTotalHeight + 8.dp,
     )
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        HollowTubeNavHost(
-            navController = navController,
-            contentPadding = screenContentPadding,
-            authState = authState,
-            homeFeedState = homeFeedState,
-            isHomeFeedRefreshing = isHomeFeedRefreshing,
-            onRefreshHomeFeed = { loadHomeFeed(true) },
-            onVideoClick = { video ->
-                val intent = Intent(
-                    Intent.ACTION_VIEW,
-                    "https://www.youtube.com/watch?v=${video.id}".toUri(),
+        Box(modifier = Modifier.fillMaxSize()) {
+            HollowTubeNavHost(
+                navController = navController,
+                contentPadding = screenContentPadding,
+                playerContentPadding = PaddingValues(
+                    top = statusBarTopPadding,
+                    bottom = navBarBottomPadding,
+                ),
+                authState = authState,
+                availableProfiles = availableProfiles,
+                isRefreshingProfiles = isRefreshingProfiles,
+                homeFeedState = homeFeedState,
+                libraryState = libraryState,
+                playlistState = playlistState,
+                selectedVideo = selectedVideo,
+                activePlayer = activePlayer,
+                isHomeFeedRefreshing = isHomeFeedRefreshing,
+                onRefreshHomeFeed = { loadHomeFeed(true) },
+                onRefreshLibrary = loadLibrary,
+                onOpenProfileClick = { navigateSingleTop(HollowTubeDestination.Profile) },
+                onLibraryDetailVisibilityChanged = { isLibraryDetailOpen = it },
+                onPlaylistClick = { playlist: LibraryPlaylist ->
+                    val session = currentSession
+                    if (session == null) {
+                        playlistState = PlaylistState.Error(context.getString(R.string.library_auth_required))
+                    } else {
+                        playlistState = PlaylistState.Loading
+                        coroutineScope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                InnerTubeClient.fetchPlaylist(session, playlist)
+                            }
+                            playlistState = result.fold(
+                                onSuccess = { it },
+                                onFailure = { PlaylistState.Error(it.message ?: "Unknown error") },
+                            )
+                        }
+                    }
+                },
+                onPlayerReady = { video, player ->
+                    if (selectedVideo?.id == video.id) {
+                        if (activePlayer !== player) {
+                            activePlayer?.release()
+                            activePlayer = player
+                        }
+                        activePlaybackVideo = video
+                    }
+                },
+                onVideoClick = openVideo,
+                onPlayerBackClick = minimizePlayer,
+                onOpenLoginClick = {
+                    navController.navigate(HollowTubeDestination.Login.route)
+                },
+                onLoginCaptured = { cookie, visitorData, dataSyncId ->
+                    navController.popBackStack()
+                    coroutineScope.launch {
+                        authRepository.completeWebViewLogin(
+                            cookieHeader = cookie,
+                            visitorData = visitorData,
+                            dataSyncId = dataSyncId,
+                        )
+                    }
+                },
+                onSignOutClick = {
+                    coroutineScope.launch {
+                        authRepository.signOut()
+                    }
+                },
+                onProfileSelected = { profile: YouTubeAccountProfile ->
+                    coroutineScope.launch {
+                        authRepository.selectProfile(profile)
+                    }
+                },
+                onRefreshProfiles = {
+                    coroutineScope.launch {
+                        isRefreshingProfiles = true
+                        try {
+                            authRepository.refreshAccountInfoAndProfiles()
+                        } finally {
+                            isRefreshingProfiles = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            if (showChrome) {
+                FloatingTopBar(
+                    title = stringResource(currentDestination.titleRes),
+                    isNotificationsActive = currentDestination == HollowTubeDestination.Notifications,
+                    isSearchActive = currentDestination == HollowTubeDestination.Search,
+                    isProfileActive = currentDestination == HollowTubeDestination.Profile,
+                    userInitials = currentSession?.initials,
+                    userAvatarUrl = currentSession?.avatarUrl,
+                    onNotificationsClick = { navigateSingleTop(HollowTubeDestination.Notifications) },
+                    onSearchClick = { navigateSingleTop(HollowTubeDestination.Search) },
+                    onProfileClick = { navigateSingleTop(HollowTubeDestination.Profile) },
+                    modifier = Modifier.align(Alignment.TopCenter),
                 )
-                runCatching { context.startActivity(intent) }
-            },
-            onOpenLoginClick = {
-                navController.navigate(HollowTubeDestination.Login.route)
-            },
-            onLoginCaptured = { cookie, visitorData, dataSyncId ->
-                navController.popBackStack()
-                coroutineScope.launch {
-                    authRepository.completeWebViewLogin(
-                        cookieHeader = cookie,
-                        visitorData = visitorData,
-                        dataSyncId = dataSyncId,
+
+                FloatingBottomBar(
+                    currentDestination = currentDestination,
+                    onTabSelected = { tab -> navigateSingleTop(tab.destination) },
+                    onUploadClick = { navigateSingleTop(HollowTubeDestination.Upload) },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
+
+            if (
+                isMiniPlayerVisible &&
+                currentDestination != HollowTubeDestination.Player &&
+                currentDestination != HollowTubeDestination.Login
+            ) {
+                val video = activePlaybackVideo
+                val player = activePlayer
+                if (video != null && player != null) {
+                    InAppMiniPlayer(
+                        video = video,
+                        player = player,
+                        onExpand = expandMiniPlayer,
+                        onClose = closeMiniPlayer,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(
+                                end = 16.dp,
+                                bottom = navBarBottomPadding + FloatingBottomBarTotalHeight + 12.dp,
+                            ),
                     )
                 }
-            },
-            onSignOutClick = {
-                coroutineScope.launch {
-                    authRepository.signOut()
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        if (showChrome) {
-            FloatingTopBar(
-                title = stringResource(currentDestination.titleRes),
-                isNotificationsActive = currentDestination == HollowTubeDestination.Notifications,
-                isSearchActive = currentDestination == HollowTubeDestination.Search,
-                isProfileActive = currentDestination == HollowTubeDestination.Profile,
-                userInitials = currentSession?.initials,
-                userAvatarUrl = currentSession?.avatarUrl,
-                onNotificationsClick = { navigateSingleTop(HollowTubeDestination.Notifications) },
-                onSearchClick = { navigateSingleTop(HollowTubeDestination.Search) },
-                onProfileClick = { navigateSingleTop(HollowTubeDestination.Profile) },
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-
-            FloatingBottomBar(
-                currentDestination = currentDestination,
-                onTabSelected = { tab -> navigateSingleTop(tab.destination) },
-                onUploadClick = { navigateSingleTop(HollowTubeDestination.Upload) },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+            }
         }
     }
 }

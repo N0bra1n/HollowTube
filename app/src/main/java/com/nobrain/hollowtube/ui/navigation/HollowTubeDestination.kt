@@ -58,6 +58,11 @@ sealed class HollowTubeDestination(
         titleRes = R.string.auth_login_screen_title,
     )
 
+    data object Player : HollowTubeDestination(
+        route = "player",
+        titleRes = R.string.video_player_title,
+    )
+
     companion object {
         val topLevelDestinations: List<HollowTubeDestination> = listOf(Home, Shorts, Library)
 
@@ -70,6 +75,7 @@ sealed class HollowTubeDestination(
             Search.route -> Search
             Profile.route -> Profile
             Login.route -> Login
+            Player.route -> Player
             else -> Home
         }
     }

@@ -18,8 +18,12 @@ object InnerTubeClient {
     private const val WEB_CLIENT_NAME = "WEB"
     private const val WEB_CLIENT_NAME_HEADER = "1"
     private const val WEB_CLIENT_VERSION = "2.20250312.04.00"
+    private const val ANDROID_CLIENT_VERSION = "20.14.43"
+    private const val ANDROID_USER_AGENT =
+        "com.google.android.youtube/20.14.43 (Linux; U; Android 15; en_US; Mobile; Build/AP3A.241005.015)"
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+    private const val LIBRARY_HISTORY_LIMIT = 20
 
     /**
      * Завантажує ім'я, handle, email та аватар активного YouTube акаунта.
@@ -134,6 +138,178 @@ object InnerTubeClient {
         Log.e(TAG, "fetchHomeFeed failed", it)
     }
 
+    fun fetchLibrary(session: YouTubeSession): Result<YouTubeLibrary> = runCatching {
+        val libraryResponse = post(
+            endpoint = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            body = JSONObject()
+                .put("context", buildWebContext(session))
+                .put("browseId", "FElibrary"),
+            session = session,
+        ) ?: throw IllegalStateException("YouTube did not return the library")
+
+        val historyResponse = post(
+            endpoint = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            body = JSONObject()
+                .put("context", buildWebContext(session))
+                .put("browseId", "FEhistory"),
+            session = session,
+        )
+        val history = LinkedHashMap<String, VideoItem>()
+        collectVideos(historyResponse, history)
+        val playlists = LinkedHashMap<String, LibraryPlaylist>()
+        collectLibraryPlaylists(libraryResponse, playlists)
+        YouTubeLibrary(
+            history = history.values.take(LIBRARY_HISTORY_LIMIT),
+            playlists = playlists.values.toList(),
+        )
+    }.onFailure {
+        Log.e(TAG, "fetchLibrary failed", it)
+    }
+
+    fun fetchPlaylist(
+        session: YouTubeSession,
+        playlist: LibraryPlaylist,
+    ): Result<PlaylistState.Success> = runCatching {
+        val browseId = when {
+            playlist.id == "LL" || playlist.id == "WL" -> playlist.id
+            playlist.id.startsWith("VL") -> playlist.id
+            else -> "VL${playlist.id}"
+        }
+        val response = post(
+            endpoint = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            body = JSONObject()
+                .put("context", buildWebContext(session))
+                .put("browseId", browseId),
+            session = session,
+        ) ?: throw IllegalStateException("YouTube did not return this playlist")
+
+        val videos = LinkedHashMap<String, VideoItem>()
+        collectVideos(response, videos)
+        val metadata = findObjectByKey(response, "playlistMetadataRenderer")
+        val title = metadata?.optString("title")?.takeIf { it.isNotBlank() } ?: playlist.title
+        PlaylistState.Success(
+            playlist = playlist.copy(title = title),
+            videos = videos.values.toList(),
+        )
+    }.onFailure {
+        Log.e(TAG, "fetchPlaylist failed", it)
+    }
+
+    fun fetchVideoPlaybackStreams(
+        videoId: String,
+    ): Result<VideoPlaybackStreams> = runCatching {
+        require(videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) { "Invalid YouTube video ID" }
+        val body = JSONObject()
+            .put("context", buildAndroidContext())
+            .put("videoId", videoId)
+            .put("contentCheckOk", true)
+            .put("racyCheckOk", true)
+        val connection = (URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "*/*")
+            setRequestProperty("User-Agent", ANDROID_USER_AGENT)
+            setRequestProperty("Origin", YouTubeSession.YOUTUBE_ORIGIN)
+            setRequestProperty("Referer", "${YouTubeSession.YOUTUBE_ORIGIN}/")
+            setRequestProperty("X-Youtube-Client-Name", "3")
+            setRequestProperty("X-Youtube-Client-Version", ANDROID_CLIENT_VERSION)
+        }
+        val response = try {
+            connection.outputStream.use { output ->
+                output.write(body.toString().toByteArray(Charsets.UTF_8))
+            }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                val detail = connection.errorStream?.bufferedReader()?.use { reader -> reader.readText() }
+                    ?.take(300)
+                throw IllegalStateException("YouTube player request failed with HTTP $code: $detail")
+            }
+            JSONObject(connection.inputStream.bufferedReader().use { reader -> reader.readText() })
+        } finally {
+            connection.disconnect()
+        }
+
+        val playability = response.optJSONObject("playabilityStatus")
+        val status = playability?.optString("status")
+        check(status == "OK") {
+            playability?.optString("reason")?.takeIf(String::isNotBlank)
+                ?: "YouTube cannot play this video"
+        }
+        val formats = response.optJSONObject("streamingData")
+            ?.optJSONArray("adaptiveFormats")
+            ?: throw IllegalStateException("YouTube returned no playback formats")
+        val entries = (0 until formats.length())
+            .mapNotNull { formats.optJSONObject(it) }
+            .filter { !it.optString("url").isNullOrBlank() }
+        val videoCandidates = entries
+            .filter { it.optString("mimeType").startsWith("video/mp4") }
+            .distinctBy { it.optString("url") }
+            .sortedByDescending { it.optInt("height", 0) }
+            .let { formats ->
+                formats.filter { it.optInt("height", 0) <= 360 }.ifEmpty { formats }
+            }
+        val videoFormat = videoCandidates.firstOrNull {
+            isPlaybackStreamAvailable(it, "video")
+        } ?: throw IllegalStateException("YouTube returned no reachable compatible video stream")
+        val audioCandidates = entries
+            .filter { it.optString("mimeType").startsWith("audio/mp4") }
+            .distinctBy { it.optString("url") }
+            .sortedByDescending { it.optInt("audioBitrate", 0) }
+        val audioFormat = audioCandidates.firstOrNull {
+            isPlaybackStreamAvailable(it, "audio")
+        } ?: throw IllegalStateException("YouTube returned no reachable compatible audio stream")
+
+        val videoUrl = videoFormat.getString("url")
+        val audioUrl = audioFormat.getString("url")
+        VideoPlaybackStreams(videoUrl = videoUrl, audioUrl = audioUrl)
+    }.onFailure {
+        Log.e(TAG, "fetchVideoPlaybackStreams failed for videoId=$videoId", it)
+    }
+
+    private fun isPlaybackStreamAvailable(format: JSONObject, type: String): Boolean {
+        val itag = format.optInt("itag", -1)
+        val connection = (URL(format.getString("url")).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("Range", "bytes=0-65535")
+            setRequestProperty("User-Agent", ANDROID_USER_AGENT)
+            setRequestProperty("Origin", YouTubeSession.YOUTUBE_ORIGIN)
+            setRequestProperty("Referer", "${YouTubeSession.YOUTUBE_ORIGIN}/")
+            setRequestProperty("Accept", "*/*")
+            setRequestProperty("Accept-Encoding", "identity")
+        }
+        return try {
+            val status = connection.responseCode
+            val available = status in 200..299
+            if (!available) {
+                Log.w(TAG, "$type stream itag=$itag unavailable: HTTP $status")
+            }
+            available
+        } catch (error: Exception) {
+            Log.w(TAG, "$type stream itag=$itag probe failed", error)
+            false
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun buildAndroidContext(): JSONObject {
+        val client = JSONObject()
+            .put("clientName", "ANDROID")
+            .put("clientVersion", ANDROID_CLIENT_VERSION)
+            .put("hl", "uk")
+            .put("gl", "UA")
+            .put("androidSdkVersion", 35)
+            .put("osName", "Android")
+            .put("osVersion", "15")
+            .put("platform", "MOBILE")
+        return JSONObject().put("client", client)
+    }
+
     private fun buildWebContext(session: YouTubeSession?): JSONObject {
         val client = JSONObject()
             .put("clientName", WEB_CLIENT_NAME)
@@ -190,7 +366,8 @@ object InnerTubeClient {
         val code = conn.responseCode
         if (code !in 200..299) {
             val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }?.take(300)
-            Log.e(TAG, "POST $endpoint returned HTTP $code: $errBody")
+            val browseId = body.optString("browseId").takeIf { it.isNotBlank() }
+            Log.e(TAG, "POST $endpoint browseId=$browseId returned HTTP $code: $errBody")
             return null
         }
         val text = conn.inputStream.bufferedReader().use { it.readText() }
@@ -281,6 +458,9 @@ object InnerTubeClient {
                 node.optJSONObject("compactVideoRenderer")?.let { cvr ->
                     parseVideoRenderer(cvr)?.let { out.putIfAbsent(it.id, it) }
                 }
+                node.optJSONObject("playlistVideoRenderer")?.let { pvr ->
+                    parseVideoRenderer(pvr)?.let { out.putIfAbsent(it.id, it) }
+                }
                 node.optJSONObject("lockupViewModel")?.let { lvm ->
                     parseLockupViewModel(lvm)?.let { out.putIfAbsent(it.id, it) }
                 }
@@ -288,7 +468,12 @@ object InnerTubeClient {
                 val keys = node.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
-                    if (key == "videoRenderer" || key == "compactVideoRenderer" || key == "lockupViewModel") continue
+                    if (
+                        key == "videoRenderer" ||
+                        key == "compactVideoRenderer" ||
+                        key == "playlistVideoRenderer" ||
+                        key == "lockupViewModel"
+                    ) continue
                     collectVideos(node.opt(key), out)
                 }
             }
@@ -299,6 +484,99 @@ object InnerTubeClient {
                 }
             }
         }
+    }
+
+    private fun collectLibraryPlaylists(
+        node: Any?,
+        out: MutableMap<String, LibraryPlaylist>,
+    ) {
+        when (node) {
+            is JSONObject -> {
+                listOf("playlistRenderer", "gridPlaylistRenderer", "compactPlaylistRenderer")
+                    .forEach { key ->
+                        node.optJSONObject(key)?.let(::parsePlaylistRenderer)?.let { playlist ->
+                            out.putIfAbsent(playlist.id, playlist)
+                        }
+                    }
+                node.optJSONObject("lockupViewModel")
+                    ?.let(::parsePlaylistLockup)
+                    ?.let { out.putIfAbsent(it.id, it) }
+
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (
+                        key == "playlistRenderer" ||
+                        key == "gridPlaylistRenderer" ||
+                        key == "compactPlaylistRenderer" ||
+                        key == "lockupViewModel"
+                    ) continue
+                    collectLibraryPlaylists(node.opt(key), out)
+                }
+            }
+
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectLibraryPlaylists(node.opt(i), out)
+                }
+            }
+        }
+    }
+
+    private fun parsePlaylistRenderer(obj: JSONObject): LibraryPlaylist? {
+        val id = obj.optString("playlistId").takeIf { it.isNotBlank() } ?: return null
+        val title = extractText(obj.optJSONObject("title"))?.takeIf { it.isNotBlank() } ?: return null
+        val thumbnail = normalizeUrl(findThumbnailUrl(obj))
+        val subtitle = extractText(obj.optJSONObject("videoCountText"))
+            ?: extractText(obj.optJSONObject("shortBylineText"))
+        return LibraryPlaylist(id, title, thumbnail, subtitle)
+    }
+
+    private fun parsePlaylistLockup(obj: JSONObject): LibraryPlaylist? {
+        val contentType = obj.optString("contentType")
+        if (contentType.isNotBlank() && contentType != "LOCKUP_CONTENT_TYPE_PLAYLIST") return null
+        val id = obj.optString("contentId").takeIf { it.isNotBlank() } ?: return null
+        val metadata = obj.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+            ?: return null
+        val title = metadata.optJSONObject("title")?.optString("content")?.takeIf { it.isNotBlank() }
+            ?: return null
+        val subtitle = metadata.optJSONObject("metadata")
+            ?.optJSONObject("contentMetadataViewModel")
+            ?.optJSONArray("metadataRows")
+            ?.optJSONObject(0)
+            ?.optJSONArray("metadataParts")
+            ?.optJSONObject(0)
+            ?.optJSONObject("text")
+            ?.optString("content")
+            ?.takeIf { it.isNotBlank() }
+        val thumbnail = normalizeUrl(findThumbnailUrl(obj))
+        return LibraryPlaylist(id, title, thumbnail, subtitle)
+    }
+
+    private fun findThumbnailUrl(node: Any?): String? {
+        if (node !is JSONObject) return null
+        val direct = extractBestThumbnailFromSources(node.optJSONArray("thumbnails"))
+            ?: extractBestThumbnailFromSources(node.optJSONArray("sources"))
+            ?: extractBestThumbnail(node.optJSONObject("thumbnail"))
+        if (direct != null) return direct
+
+        val preferredKeys = listOf(
+            "thumbnailRenderer",
+            "thumbnail",
+            "thumbnailViewModel",
+            "contentImage",
+            "image",
+        )
+        for (key in preferredKeys) {
+            findThumbnailUrl(node.opt(key))?.let { return it }
+        }
+        val keys = node.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key in preferredKeys) continue
+            findThumbnailUrl(node.opt(key))?.let { return it }
+        }
+        return null
     }
 
     private fun parseVideoRenderer(obj: JSONObject): VideoItem? {

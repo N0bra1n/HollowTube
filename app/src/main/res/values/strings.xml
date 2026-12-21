@@ -12,6 +12,26 @@
     <string name="action_back">Назад</string>
     <string name="action_retry">Спробувати знову</string>
 
+    <!-- Video player -->
+    <string name="video_player_title">Відео</string>
+    <string name="video_up_next">Рекомендовані відео</string>
+    <string name="video_subscribe">Підписатися</string>
+    <string name="video_subscribed">Ви підписані</string>
+    <string name="video_like">Подобається</string>
+    <string name="video_dislike">Не подобається</string>
+    <string name="video_more">Інші дії</string>
+    <string name="video_comments">Коментарі</string>
+    <string name="video_comments_preview_count">Популярні</string>
+    <string name="video_comments_preview">Долучайся до обговорення цього відео</string>
+    <string name="video_rewind">На 10 секунд назад</string>
+    <string name="video_forward">На 10 секунд вперед</string>
+    <string name="video_play">Відтворити</string>
+    <string name="video_pause">Призупинити</string>
+    <string name="video_close_mini_player">Закрити мініплеєр</string>
+    <string name="video_invalid_id">Не вдалося відкрити це відео.</string>
+    <string name="video_loading">Завантаження відео…</string>
+    <string name="video_playback_error">Не вдалося відтворити відео: %1$s</string>
+
     <!-- Home Feed -->
     <string name="home_feed_error_title">Не вдалося завантажити рекомендації</string>
     <string name="home_feed_empty">Поки що немає відео для показу</string>
@@ -25,6 +45,27 @@
     <string name="notifications_placeholder_subtitle">Останні сповіщення від каналів</string>
     <string name="search_placeholder_hint">Пошук відео, каналів або Shorts…</string>
     <string name="profile_placeholder_subtitle">Обліковий запис, налаштування та вигляд додатку</string>
+    <string name="library_account">Обліковий запис</string>
+    <string name="library_sign_in">Увійти в акаунт</string>
+    <string name="library_manage_profile">Керувати профілем</string>
+    <string name="library_refresh">Оновити</string>
+    <string name="library_history">Історія</string>
+    <string name="library_history_empty">Історія перегляду поки порожня</string>
+    <string name="library_title">Бібліотека</string>
+    <string name="library_recent">Нещодавні</string>
+    <string name="library_downloads">Завантажені</string>
+    <string name="library_playlists">Списки відтворення</string>
+    <string name="library_downloads_empty">Завантажені відео з’являться тут</string>
+    <string name="library_playlists_empty">Списків відтворення поки немає</string>
+    <string name="library_playlist_label">Список відтворення</string>
+    <string name="library_playlist_options">Параметри списку відтворення</string>
+    <string name="library_owner">Власник</string>
+    <string name="library_auth_required">Увійдіть в акаунт, щоб відкрити цей список</string>
+    <string name="library_play_all">Відтворити все</string>
+    <string name="library_filter_all">Усі</string>
+    <string name="library_filter_videos">Відео</string>
+    <string name="library_filter_shorts">Shorts</string>
+    <string name="library_playlist_empty">У цьому списку поки немає доступних відео</string>
 
     <!-- YouTube / Google Auth (Metrolist-style WebView) -->
     <string name="auth_login_screen_title">Вхід у Google / YouTube</string>
@@ -35,4 +76,8 @@
     <string name="auth_signing_in">Отримання даних акаунта…</string>
     <string name="auth_signed_in_badge">Сесію YouTube підключено</string>
     <string name="auth_error_generic">Не вдалося завершити вхід: %1$s</string>
+    <string name="auth_profiles_title">Профілі YouTube</string>
+    <string name="auth_profiles_empty">Не вдалося отримати список профілів цього акаунта.</string>
+    <string name="auth_profiles_loading">Оновлення профілів…</string>
+    <string name="auth_profile_selected">Поточний профіль</string>
 </resources>

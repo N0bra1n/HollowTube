@@ -99,10 +99,10 @@ class AuthRepository(
         val current = currentSession ?: return
         val switched = current.copy(
             pageId = profile.pageId,
-            dataSyncId = profile.dataSyncId ?: current.dataSyncId,
+            dataSyncId = profile.dataSyncId,
             accountName = profile.name,
-            accountHandle = profile.handle ?: current.accountHandle,
-            avatarUrl = profile.avatarUrl ?: current.avatarUrl,
+            accountHandle = profile.handle,
+            avatarUrl = profile.avatarUrl,
         )
 
         saveSession(switched)
@@ -129,11 +129,12 @@ class AuthRepository(
         _authState.value = AuthState.SignedOut
     }
 
-    private fun isProfileActive(profile: YouTubeAccountProfile, session: YouTubeSession): Boolean = when {
-        !session.pageId.isNullOrBlank() -> profile.pageId == session.pageId
-        !profile.pageId.isNullOrBlank() -> false
-        else -> profile.isSelected || profile.name == session.accountName
-    }
+    private fun isProfileActive(profile: YouTubeAccountProfile, session: YouTubeSession): Boolean =
+        profile.isSelected || if (!session.pageId.isNullOrBlank()) {
+            profile.pageId == session.pageId
+        } else {
+            profile.pageId.isNullOrBlank() && profile.name == session.accountName
+        }
 
     private fun loadSavedSessionState(): AuthState {
         val cookie = prefs.getString(KEY_COOKIE, null) ?: return AuthState.SignedOut

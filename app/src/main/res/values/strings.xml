@@ -1,0 +1,38 @@
+<resources>
+    <string name="app_name">HollowTube</string>
+
+    <!-- Navigation & Top Bar -->
+    <string name="nav_home">Головна</string>
+    <string name="nav_shorts">Shorts</string>
+    <string name="nav_library">Бібліотека</string>
+    <string name="action_upload">Завантажити відео</string>
+    <string name="action_notifications">Сповіщення</string>
+    <string name="action_search">Пошук</string>
+    <string name="action_profile">Профіль</string>
+    <string name="action_back">Назад</string>
+    <string name="action_retry">Спробувати знову</string>
+
+    <!-- Home Feed -->
+    <string name="home_feed_error_title">Не вдалося завантажити рекомендації</string>
+    <string name="home_feed_empty">Поки що немає відео для показу</string>
+    <string name="home_feed_sign_in_hint">Увійди в Google акаунт у профілі, щоб отримати персональні рекомендації</string>
+
+    <!-- Placeholder Screen Descriptions -->
+    <string name="home_placeholder_subtitle">Стрічка рекомендацій буде тут</string>
+    <string name="shorts_placeholder_subtitle">Короткі вертикальні відео з\'являться тут</string>
+    <string name="library_placeholder_subtitle">Історія, списки відтворення та завантаження</string>
+    <string name="upload_placeholder_subtitle">Тут буде вибір відео, опис та параметри публікації</string>
+    <string name="notifications_placeholder_subtitle">Останні сповіщення від каналів</string>
+    <string name="search_placeholder_hint">Пошук відео, каналів або Shorts…</string>
+    <string name="profile_placeholder_subtitle">Обліковий запис, налаштування та вигляд додатку</string>
+
+    <!-- YouTube / Google Auth (Metrolist-style WebView) -->
+    <string name="auth_login_screen_title">Вхід у Google / YouTube</string>
+    <string name="auth_sign_in_title">Увійдіть у HollowTube</string>
+    <string name="auth_sign_in_description">Авторизуйтесь через Google акаунт, щоб підключити свої підписки, історію та списки відтворення YouTube.</string>
+    <string name="auth_sign_in_google">Увійти через Google</string>
+    <string name="auth_sign_out">Вийти з акаунта</string>
+    <string name="auth_signing_in">Отримання даних акаунта…</string>
+    <string name="auth_signed_in_badge">Сесію YouTube підключено</string>
+    <string name="auth_error_generic">Не вдалося завершити вхід: %1$s</string>
+</resources>

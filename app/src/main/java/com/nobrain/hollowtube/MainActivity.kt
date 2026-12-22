@@ -12,20 +12,37 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import com.nobrain.hollowtube.data.settings.AppSettingsRepository
+import com.nobrain.hollowtube.data.settings.AppThemeMode
 import com.nobrain.hollowtube.ui.theme.HollowTubeTheme
 
 class MainActivity : ComponentActivity() {
     private var isInPipMode by mutableStateOf(false)
     private var canEnterPip = false
+    private var themeMode by mutableStateOf(AppThemeMode.SYSTEM)
+    private var skipSponsorsAutomatically by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val appSettingsRepository = AppSettingsRepository(this)
+        themeMode = appSettingsRepository.getThemeMode()
+        skipSponsorsAutomatically = appSettingsRepository.getSkipSponsorsAutomatically()
         setContent {
-            HollowTubeTheme {
+            HollowTubeTheme(themeMode = themeMode) {
                 HollowTubeApp(
                     isInPipMode = isInPipMode,
+                    themeMode = themeMode,
+                    skipSponsorsAutomatically = skipSponsorsAutomatically,
+                    onThemeModeChanged = { newThemeMode ->
+                        appSettingsRepository.setThemeMode(newThemeMode)
+                        themeMode = newThemeMode
+                    },
+                    onSkipSponsorsAutomaticallyChanged = { enabled ->
+                        appSettingsRepository.setSkipSponsorsAutomatically(enabled)
+                        skipSponsorsAutomatically = enabled
+                    },
                     onPipEligibilityChanged = { eligible ->
                         canEnterPip = eligible
                         updatePipParams(eligible)

@@ -44,6 +44,7 @@ import com.nobrain.hollowtube.data.innertube.LibraryState
 import com.nobrain.hollowtube.data.innertube.PlaylistState
 import com.nobrain.hollowtube.data.innertube.YouTubeLibrary
 import com.nobrain.hollowtube.data.innertube.VideoItem
+import com.nobrain.hollowtube.data.settings.AppThemeMode
 import com.nobrain.hollowtube.ui.screens.player.YouTubePlayerOverlay
 import androidx.media3.exoplayer.ExoPlayer
 import com.nobrain.hollowtube.ui.components.FloatingBottomBar
@@ -69,6 +70,10 @@ private val FloatingBottomBarTotalHeight = 68.dp
 @Composable
 fun HollowTubeApp(
     isInPipMode: Boolean = false,
+    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    skipSponsorsAutomatically: Boolean = true,
+    onThemeModeChanged: (AppThemeMode) -> Unit = {},
+    onSkipSponsorsAutomaticallyChanged: (Boolean) -> Unit = {},
     onPipEligibilityChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -345,6 +350,10 @@ fun HollowTubeApp(
                     bottom = navBarBottomPadding,
                 ),
                 authState = authState,
+                themeMode = themeMode,
+                skipSponsorsAutomatically = skipSponsorsAutomatically,
+                onThemeModeChanged = onThemeModeChanged,
+                onSkipSponsorsAutomaticallyChanged = onSkipSponsorsAutomaticallyChanged,
                 availableProfiles = availableProfiles,
                 isRefreshingProfiles = isRefreshingProfiles,
                 homeFeedState = homeFeedState,
@@ -475,6 +484,7 @@ fun HollowTubeApp(
                     relatedVideos = relatedVideos,
                     isExpanded = isPlayerExpanded,
                     isInPipMode = isInPipMode,
+                    skipSponsorsAutomatically = skipSponsorsAutomatically,
                     collapseProgress = collapseProgress.value,
                     statusBarTopPadding = statusBarTopPadding,
                     miniPlayerBottomOffset = navBarBottomPadding + FloatingBottomBarTotalHeight + 12.dp,

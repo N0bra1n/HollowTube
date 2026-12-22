@@ -1,13 +1,16 @@
 package com.nobrain.hollowtube.data.innertube
 
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import com.nobrain.hollowtube.data.auth.YouTubeAccountProfile
 import com.nobrain.hollowtube.data.auth.YouTubeSession
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 import kotlin.random.Random
 
@@ -579,20 +582,24 @@ object InnerTubeClient {
         val likeCount = extractLikeCount(response)
         val likeStatus = extractLikeStatus(response)
         val channelSubscribed = extractChannelSubscribed(response)
+        val channelNotificationsEnabled = extractChannelNotificationsEnabled(response)
         val commentsPanel = findCommentsEngagementPanel(response)
         val commentCount = extractCommentCount(response, commentsPanel)
         val continuationToken = extractCommentsContinuationToken(response, commentsPanel)
         val commentsDisabled = detectCommentsDisabled(response, commentsPanel)
         val teaserComments = extractTeaserComments(response)
+        val chapters = extractVideoChapters(response)
 
         VideoEngagement(
             likeCount = likeCount,
             likeStatus = likeStatus,
             channelSubscribed = channelSubscribed,
+            channelNotificationsEnabled = channelNotificationsEnabled,
             commentCount = commentCount,
             commentsDisabled = commentsDisabled,
             commentsContinuationToken = continuationToken,
             comments = teaserComments,
+            chapters = chapters,
         )
     }.onFailure {
         Log.w(TAG, "fetchVideoEngagement failed for videoId=$videoId", it)
@@ -645,6 +652,42 @@ object InnerTubeClient {
         Log.e(TAG, "setChannelSubscription failed for channelId=$channelId", it)
     }
 
+    fun setChannelNotificationPreference(
+        channelId: String,
+        enabled: Boolean,
+        session: YouTubeSession,
+    ): Result<Unit> = runCatching {
+        require(channelId.startsWith("UC") && channelId.all { it.isLetterOrDigit() || it == '_' || it == '-' }) {
+            "Invalid YouTube channel ID"
+        }
+        val channelBytes = channelId.toByteArray(Charsets.UTF_8)
+        val preferenceIndex = if (enabled) 2 else 3
+        val encodedParams = ByteArrayOutputStream().apply {
+            write(0x0A)
+            write(channelBytes.size)
+            write(channelBytes)
+            write(0x12)
+            write(0x02)
+            write(0x08)
+            write(preferenceIndex)
+            write(0x18)
+            write(0)
+            write(0x20)
+            write(4)
+        }.toByteArray()
+        val params = Uri.encode(Base64.encodeToString(encodedParams, Base64.NO_WRAP))
+        checkNotNull(post(
+            endpoint = "https://www.youtube.com/youtubei/v1/notification/modify_channel_preference?prettyPrint=false",
+            body = JSONObject()
+                .put("context", buildWebContext(session))
+                .put("params", params),
+            session = session,
+        )) { "YouTube did not update channel notification preferences" }
+        Unit
+    }.onFailure {
+        Log.e(TAG, "setChannelNotificationPreference failed for channelId=$channelId", it)
+    }
+
     fun fetchVideoComments(
         continuationToken: String,
         session: YouTubeSession? = null,
@@ -677,6 +720,45 @@ object InnerTubeClient {
             }
         }
         return null
+    }
+
+    private fun extractVideoChapters(root: JSONObject): List<VideoChapter> {
+        val panels = root.optJSONArray("engagementPanels") ?: return emptyList()
+        val chapterContents = (0 until panels.length())
+            .asSequence()
+            .mapNotNull { panels.optJSONObject(it)?.optJSONObject("engagementPanelSectionListRenderer") }
+            .firstOrNull {
+                it.optString("panelIdentifier") == "engagement-panel-macro-markers-description-chapters"
+            }
+            ?.optJSONObject("content")
+            ?.optJSONObject("macroMarkersListRenderer")
+            ?.optJSONArray("contents")
+            ?: return emptyList()
+
+        return (0 until chapterContents.length())
+            .mapNotNull { index ->
+                val renderer = chapterContents.optJSONObject(index)
+                    ?.optJSONObject("macroMarkersListItemRenderer")
+                    ?: return@mapNotNull null
+                val startSeconds = renderer
+                    .optJSONObject("onTap")
+                    ?.optJSONObject("watchEndpoint")
+                    ?.let { endpoint ->
+                        endpoint.optLong("startTimeSeconds", -1L)
+                            .takeIf { it >= 0L }
+                    }
+                    ?: return@mapNotNull null
+                val title = extractText(renderer.optJSONObject("title"))
+                    ?.takeIf(String::isNotBlank)
+                    ?: return@mapNotNull null
+                VideoChapter(
+                    title = title,
+                    startSeconds = startSeconds,
+                    thumbnailUrl = extractBestThumbnail(renderer.optJSONObject("thumbnail")),
+                )
+            }
+            .distinctBy(VideoChapter::startSeconds)
+            .sortedBy(VideoChapter::startSeconds)
     }
 
     private fun extractCommentCount(root: JSONObject, commentsPanel: JSONObject?): String? {
@@ -878,6 +960,27 @@ object InnerTubeClient {
         )
     }
 
+    private fun extractChannelNotificationsEnabled(root: JSONObject): Boolean? {
+        val subscribeButton = findObjectByKey(root, "subscribeButtonRenderer")
+            ?: findObjectByKey(root, "subscribeButtonViewModel")
+            ?: return null
+        val preferenceButton = subscribeButton.optJSONObject("notificationPreferenceButton") ?: return null
+        val currentStateId = preferenceButton.optString("currentStateId").takeIf(String::isNotBlank)
+            ?: return null
+        val states = preferenceButton.optJSONArray("states") ?: return null
+        val currentState = (0 until states.length())
+            .asSequence()
+            .mapNotNull(states::optJSONObject)
+            .firstOrNull { it.optString("stateId") == currentStateId }
+            ?.optJSONObject("state")
+            ?: return null
+        return when (findStringByKey(currentState, "notificationPreference")?.uppercase(Locale.ROOT)) {
+            "ALL", "PERSONALIZED" -> true
+            "NONE" -> false
+            else -> null
+        }
+    }
+
     private fun extractLikeCount(root: JSONObject): String? {
         findObjectByKey(root, "likeCountEntity")
             ?.optString("likeCountIfIndifferentNumber")
@@ -962,29 +1065,30 @@ object InnerTubeClient {
             ?: prioritizedVideoCandidates.firstOrNull()
         checkNotNull(videoFormat) { "YouTube returned no reachable compatible video stream" }
 
-        val regionLanguage = Locale.getDefault().language.lowercase(Locale.ROOT)
-        val regionCountry = Locale.getDefault().country.uppercase(Locale.ROOT)
         val audioTracks = entries
             .filter { it.optString("mimeType").startsWith("audio/mp4") }
-            .mapIndexed { index, format ->
+            .map { format ->
                 val track = format.optJSONObject("audioTrack")
                 val languageCode = track?.optString("languageCode")
                     ?.takeIf { it.isNotBlank() }
-                    ?: format.optString("language")
-                    ?: regionLanguage
+                    ?: format.optString("language").takeIf { it.isNotBlank() }
+                    ?: Locale.getDefault().language.lowercase(Locale.ROOT)
                 val label = track?.optString("displayName")
                     ?.takeIf { it.isNotBlank() }
                     ?: localeTrackLabel(languageCode)
+                val trackType = extractAudioTrackType(format.optString("xtags"))
                 AudioTrackOption(
                     id = track?.optString("id")?.takeIf { it.isNotBlank() }
-                        ?: "audio-$index",
+                        ?: "$languageCode:${trackType ?: "unknown"}",
                     label = label,
                     languageCode = languageCode,
                     url = format.getString("url"),
+                    isOriginal = trackType == "original" ||
+                        label.contains("original", ignoreCase = true),
                 )
             }
-            .distinctBy { "${it.languageCode}:${it.label}" }
-        val preferredAudio = selectRegionalAudioTrack(audioTracks, regionLanguage, regionCountry)
+            .distinctBy { "${it.id}:${it.isOriginal}" }
+        val preferredAudio = selectInitialAudioTrack(audioTracks)
         val prioritizedAudioCandidates = listOfNotNull(preferredAudio) +
             audioTracks.filterNot { it == preferredAudio }
         val audioFormat = prioritizedAudioCandidates
@@ -1024,6 +1128,9 @@ object InnerTubeClient {
         val description = videoDetailsJson?.optString("shortDescription")?.takeIf { it.isNotBlank() }
         val viewCount = videoDetailsJson?.optString("viewCount")?.takeIf { it.isNotBlank() }
         val publishDate = microformat?.optString("publishDate")?.takeIf { it.isNotBlank() }
+        val durationSeconds = videoDetailsJson
+            ?.optString("lengthSeconds")
+            ?.toLongOrNull()
 
         VideoPlaybackStreams(
             videoUrl = videoFormat.url,
@@ -1036,9 +1143,59 @@ object InnerTubeClient {
             description = description,
             viewCount = viewCount,
             publishDate = publishDate,
+            durationSeconds = durationSeconds,
         )
     }.onFailure {
         Log.e(TAG, "fetchVideoPlaybackStreams failed for videoId=$videoId", it)
+    }
+
+    fun fetchSponsorSegments(videoId: String): Result<List<SponsorSegment>> = runCatching {
+        require(videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) { "Invalid YouTube video ID" }
+        val hashPrefix = MessageDigest.getInstance("SHA-256")
+            .digest(videoId.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(5)
+        val connection = (URL("https://sponsor.ajay.app/api/skipSegments/$hashPrefix")
+            .openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "HollowTube")
+        }
+        try {
+            val status = connection.responseCode
+            if (status == HttpURLConnection.HTTP_NOT_FOUND) return@runCatching emptyList()
+            check(status in 200..299) {
+                "SponsorBlock returned HTTP $status"
+            }
+            val response = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+            buildList {
+                for (i in 0 until response.length()) {
+                    val video = response.optJSONObject(i) ?: continue
+                    if (video.optString("videoID") != videoId) continue
+                    val segments = video.optJSONArray("segments") ?: continue
+                    for (j in 0 until segments.length()) {
+                        val segment = segments.optJSONObject(j) ?: continue
+                        if (segment.optString("category") != "sponsor" ||
+                            segment.optString("actionType", "skip") != "skip"
+                        ) {
+                            continue
+                        }
+                        val bounds = segment.optJSONArray("segment") ?: continue
+                        if (bounds.length() < 2) continue
+                        val start = bounds.optDouble(0, Double.NaN)
+                        val end = bounds.optDouble(1, Double.NaN)
+                        if (start.isFinite() && end.isFinite() && start >= 0.0 && end > start) {
+                            add(SponsorSegment(start, end))
+                        }
+                    }
+                }
+            }.sortedBy(SponsorSegment::startSeconds)
+        } finally {
+            connection.disconnect()
+        }
+    }.onFailure {
+        Log.w(TAG, "fetchSponsorSegments failed for videoId=$videoId", it)
     }
 
     fun markVideoWatched(
@@ -1153,22 +1310,21 @@ object InnerTubeClient {
         }
     }
 
-    private fun selectRegionalAudioTrack(
-        tracks: List<AudioTrackOption>,
-        regionLanguage: String,
-        regionCountry: String,
-    ): AudioTrackOption? {
-        if (tracks.isEmpty()) return null
-        val exactRegion = tracks.firstOrNull { track ->
-            track.languageCode.lowercase(Locale.ROOT).startsWith("${regionLanguage}-${regionCountry.lowercase(Locale.ROOT)}")
-        }
-        val regionalLanguage = tracks.firstOrNull { track ->
-            track.languageCode.lowercase(Locale.ROOT).startsWith(regionLanguage)
-        }
-        val original = tracks.firstOrNull { track ->
-            track.languageCode.lowercase(Locale.ROOT).startsWith("en")
-        }
-        return exactRegion ?: regionalLanguage ?: original ?: tracks.firstOrNull()
+    private fun extractAudioTrackType(encodedXtags: String?): String? {
+        if (encodedXtags.isNullOrBlank()) return null
+        val decoded = runCatching {
+            String(
+                Base64.decode(
+                    encodedXtags,
+                    Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
+                ),
+                Charsets.UTF_8,
+            )
+        }.getOrNull() ?: return null
+        val tags = decoded.split(Regex("[^A-Za-z0-9_-]+"))
+        val typeIndex = tags.indexOf("acont")
+        if (typeIndex < 0) return null
+        return tags.getOrNull(typeIndex + 1)
     }
 
     private fun parseDurationForShorts(duration: String): Int? {

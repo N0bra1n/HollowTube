@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,6 +57,7 @@ fun ProfileScreen(
     onSignOutClick: () -> Unit,
     onProfileSelected: (YouTubeAccountProfile) -> Unit,
     onRefreshProfiles: () -> Unit,
+    onOpenSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -87,6 +89,38 @@ fun ProfileScreen(
                     isLoading = authState is AuthState.Loading,
                     onSignInClick = onSignInClick,
                 )
+            }
+        }
+
+        Surface(
+            onClick = onOpenSettingsClick,
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Row(
+                modifier = Modifier.padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(24.dp),
+                )
+                Column {
+                    Text(
+                        text = stringResource(R.string.settings_open_app_settings),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_open_app_settings_subtitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -441,6 +475,7 @@ private fun ProfileSignedOutPreview() {
             onSignOutClick = {},
             onProfileSelected = {},
             onRefreshProfiles = {},
+            onOpenSettingsClick = {},
         )
     }
 }
@@ -466,6 +501,7 @@ private fun ProfileSignedInPreview() {
             onSignOutClick = {},
             onProfileSelected = {},
             onRefreshProfiles = {},
+                onOpenSettingsClick = {},
         )
     }
 }

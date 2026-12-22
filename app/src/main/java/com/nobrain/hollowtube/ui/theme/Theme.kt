@@ -10,6 +10,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
+import com.nobrain.hollowtube.data.settings.AppThemeMode
 
 private val HollowTubeDarkColorScheme = darkColorScheme(
     primary = DarkPrimary,
@@ -64,15 +65,21 @@ private val HollowTubeLightColorScheme = lightColorScheme(
 @Composable
 fun HollowTubeTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    themeMode: AppThemeMode? = null,
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit,
 ) {
+    val useDarkTheme = when (themeMode) {
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.SYSTEM, null -> darkTheme
+    }
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            if (useDarkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> HollowTubeDarkColorScheme
+        useDarkTheme -> HollowTubeDarkColorScheme
         else -> HollowTubeLightColorScheme
     }
 

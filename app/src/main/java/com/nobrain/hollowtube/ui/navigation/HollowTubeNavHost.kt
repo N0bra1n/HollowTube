@@ -18,6 +18,7 @@ import com.nobrain.hollowtube.data.innertube.LibraryPlaylist
 import com.nobrain.hollowtube.data.innertube.LibraryState
 import com.nobrain.hollowtube.data.innertube.PlaylistState
 import com.nobrain.hollowtube.data.innertube.VideoItem
+import com.nobrain.hollowtube.data.settings.AppThemeMode
 import com.nobrain.hollowtube.ui.screens.home.HomeScreen
 import com.nobrain.hollowtube.ui.screens.library.LibraryScreen
 import com.nobrain.hollowtube.ui.screens.login.LoginScreen
@@ -25,6 +26,7 @@ import com.nobrain.hollowtube.ui.screens.notifications.NotificationsScreen
 import com.nobrain.hollowtube.ui.screens.profile.ChannelProfileScreen
 import com.nobrain.hollowtube.ui.screens.profile.ProfileScreen
 import com.nobrain.hollowtube.ui.screens.search.SearchScreen
+import com.nobrain.hollowtube.ui.screens.settings.AppSettingsScreen
 import com.nobrain.hollowtube.ui.screens.shorts.ShortsScreen
 import com.nobrain.hollowtube.ui.screens.upload.UploadScreen
 
@@ -34,6 +36,10 @@ fun HollowTubeNavHost(
     contentPadding: PaddingValues,
     playerContentPadding: PaddingValues,
     authState: AuthState,
+    themeMode: AppThemeMode,
+    skipSponsorsAutomatically: Boolean,
+    onThemeModeChanged: (AppThemeMode) -> Unit,
+    onSkipSponsorsAutomaticallyChanged: (Boolean) -> Unit,
     availableProfiles: List<YouTubeAccountProfile>,
     isRefreshingProfiles: Boolean,
     homeFeedState: HomeFeedState,
@@ -127,6 +133,18 @@ fun HollowTubeNavHost(
                 onSignOutClick = onSignOutClick,
                 onProfileSelected = onProfileSelected,
                 onRefreshProfiles = onRefreshProfiles,
+                onOpenSettingsClick = {
+                    navController.navigate(HollowTubeDestination.Settings.route)
+                },
+            )
+        }
+        composable(HollowTubeDestination.Settings.route) {
+            AppSettingsScreen(
+                contentPadding = contentPadding,
+                themeMode = themeMode,
+                skipSponsorsAutomatically = skipSponsorsAutomatically,
+                onThemeModeChanged = onThemeModeChanged,
+                onSkipSponsorsAutomaticallyChanged = onSkipSponsorsAutomaticallyChanged,
             )
         }
         composable(

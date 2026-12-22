@@ -53,6 +53,11 @@ sealed class HollowTubeDestination(
         titleRes = R.string.action_profile,
     )
 
+    data object Settings : HollowTubeDestination(
+        route = "settings",
+        titleRes = R.string.settings_title,
+    )
+
     data object ChannelProfile : HollowTubeDestination(
         route = "channel/{channelId}",
         titleRes = R.string.action_profile,
@@ -81,6 +86,7 @@ sealed class HollowTubeDestination(
             Notifications.route -> Notifications
             Search.route -> Search
             Profile.route -> Profile
+            Settings.route -> Settings
             ChannelProfile.route -> ChannelProfile
             Login.route -> Login
             Player.route -> Player

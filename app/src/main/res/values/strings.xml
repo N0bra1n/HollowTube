@@ -9,7 +9,19 @@
     <string name="action_notifications">Сповіщення</string>
     <string name="action_search">Пошук</string>
     <string name="action_profile">Профіль</string>
+    <string name="settings_title">Налаштування</string>
+    <string name="settings_open_app_settings">Налаштування додатку</string>
+    <string name="settings_open_app_settings_subtitle">Зовнішній вигляд та параметри</string>
+    <string name="settings_appearance_title">Зовнішній вигляд</string>
+    <string name="settings_appearance_description">Тема застосунку</string>
+    <string name="settings_theme_system">Системна</string>
+    <string name="settings_theme_light">Світла</string>
+    <string name="settings_theme_dark">Темна</string>
+    <string name="settings_skip_sponsors_title">Автоматично пропускати спонсорські блоки</string>
+    <string name="settings_skip_sponsors_description">Пропускати сегменти, позначені спільнотою SponsorBlock.</string>
+    <string name="settings_sponsorblock_attribution">Дані SponsorBlock (sponsor.ajay.app), ліцензія CC BY-NC-SA 4.0. Використання — некомерційне.</string>
     <string name="action_back">Назад</string>
+    <string name="action_close">Закрити</string>
     <string name="action_retry">Спробувати знову</string>
 
     <!-- Video player -->
@@ -17,6 +29,8 @@
     <string name="video_up_next">Рекомендовані відео</string>
     <string name="video_subscribe">Підписатися</string>
     <string name="video_subscribed">Ви підписані</string>
+    <string name="video_notifications_enabled">Вимкнути сповіщення</string>
+    <string name="video_notifications_disabled">Увімкнути сповіщення</string>
     <string name="video_like">Подобається</string>
     <string name="video_dislike">Не подобається</string>
     <string name="video_more">Інші дії</string>
@@ -33,6 +47,9 @@
     <string name="video_playback_error">Не вдалося відтворити відео: %1$s</string>
     <string name="video_action_failed">Не вдалося зберегти зміни.</string>
     <string name="action_requires_sign_in">Увійдіть у HollowTube, щоб виконати цю дію.</string>
+    <string name="video_sections_title">Розділи</string>
+    <string name="video_sponsor_section">Спонсорська інтеграція</string>
+    <string name="video_skip_sponsor">Пропустити спонсорський блок</string>
 
     <!-- Home Feed -->
     <string name="home_feed_error_title">Не вдалося завантажити рекомендації</string>

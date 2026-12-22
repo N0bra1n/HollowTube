@@ -329,7 +329,6 @@ private fun VideoFeedCard(
 
     Column(
         modifier = modifier
-            .clip(MaterialTheme.shapes.large)
             .clickable {
                 suppressPreview = true
                 onClick()

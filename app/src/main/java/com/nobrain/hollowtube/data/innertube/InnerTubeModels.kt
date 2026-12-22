@@ -47,6 +47,18 @@ data class VideoPlaybackStreams(
     val description: String? = null,
     val viewCount: String? = null,
     val publishDate: String? = null,
+    val durationSeconds: Long? = null,
+)
+
+data class VideoChapter(
+    val title: String,
+    val startSeconds: Long,
+    val thumbnailUrl: String? = null,
+)
+
+data class SponsorSegment(
+    val startSeconds: Double,
+    val endSeconds: Double,
 )
 
 data class VideoMetadata(
@@ -71,11 +83,13 @@ data class VideoEngagement(
     val likeCount: String? = null,
     val likeStatus: String? = null,
     val channelSubscribed: Boolean? = null,
+    val channelNotificationsEnabled: Boolean? = null,
     val commentCount: String? = null,
     val savedCount: String? = null,
     val commentsDisabled: Boolean = false,
     val commentsContinuationToken: String? = null,
     val comments: List<VideoComment> = emptyList(),
+    val chapters: List<VideoChapter> = emptyList(),
 )
 
 data class ShortsPage(
@@ -95,7 +109,11 @@ data class AudioTrackOption(
     val label: String,
     val languageCode: String,
     val url: String,
+    val isOriginal: Boolean = false,
 )
+
+internal fun selectInitialAudioTrack(tracks: List<AudioTrackOption>): AudioTrackOption? =
+    tracks.firstOrNull(AudioTrackOption::isOriginal) ?: tracks.firstOrNull()
 
 data class CaptionTrackOption(
     val id: String,

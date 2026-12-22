@@ -2,15 +2,21 @@ package com.nobrain.hollowtube.ui.screens.player
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
 import android.view.LayoutInflater
+import android.view.KeyEvent
 import android.view.TextureView
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -145,6 +151,7 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.media3.common.MediaItem
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -158,6 +165,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.MediaSession
 import androidx.media3.ui.PlayerView
 import coil.ImageLoader
 import coil.compose.AsyncImage
@@ -197,6 +205,7 @@ private data class VideoSectionItem(
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
+@SuppressLint("UnsafeOptInUsageError")
 fun YouTubePlayerOverlay(
     video: VideoItem,
     relatedVideos: List<VideoItem>,
@@ -235,6 +244,85 @@ fun YouTubePlayerOverlay(
     var miniOffsetYPx by remember(video.id) { mutableFloatStateOf(0f) }
     var panelDragOffsetPx by remember(video.id) { mutableFloatStateOf(0f) }
     var isPanelDragging by remember(video.id) { mutableStateOf(false) }
+    val latestRelatedVideos by rememberUpdatedState(relatedVideos)
+    val latestOnVideoClick by rememberUpdatedState(onVideoClick)
+
+    DisposableEffect(activePlayer, context) {
+        val player = activePlayer
+        if (player == null) {
+            onDispose {}
+        } else {
+            val mediaSession = MediaSession.Builder(context, player)
+                .setCallback(
+                    object : MediaSession.Callback {
+                        override fun onMediaButtonEvent(
+                            session: MediaSession,
+                            controllerInfo: MediaSession.ControllerInfo,
+                            intent: Intent,
+                        ): Boolean {
+                            @Suppress("DEPRECATION")
+                            val keyEvent = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                                ?: return false
+                            when (keyEvent.keyCode) {
+                                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                                KeyEvent.KEYCODE_HEADSETHOOK,
+                                -> {
+                                    if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
+                                        if (player.isPlaying) player.pause() else player.play()
+                                    }
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                    if (keyEvent.action == KeyEvent.ACTION_DOWN) player.play()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                                    if (keyEvent.action == KeyEvent.ACTION_DOWN) player.pause()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                                    if (
+                                        keyEvent.action != KeyEvent.ACTION_DOWN ||
+                                        keyEvent.repeatCount > 0
+                                    ) {
+                                        return true
+                                    }
+                                    val nextVideo = latestRelatedVideos.firstOrNull() ?: return false
+                                    latestOnVideoClick(nextVideo)
+                                    return true
+                                }
+                                else -> return false
+                            }
+                        }
+                    },
+                )
+                .build()
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (
+                        intent?.action == Intent.ACTION_SCREEN_OFF ||
+                        intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY
+                    ) {
+                        player.pause()
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            }
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            onDispose {
+                context.unregisterReceiver(receiver)
+                mediaSession.release()
+            }
+        }
+    }
 
     val likeCount = engagement.likeCount
     val sectionItems = remember(
@@ -2862,6 +2950,13 @@ internal fun createVideoPlayer(
 
     return ExoPlayer.Builder(context, renderersFactory)
         .setLoadControl(loadControl)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            true,
+        )
         .build()
         .apply {
             setMediaSource(mediaSource)

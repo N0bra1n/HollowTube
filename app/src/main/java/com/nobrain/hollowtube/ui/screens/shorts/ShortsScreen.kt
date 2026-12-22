@@ -1,15 +1,29 @@
 package com.nobrain.hollowtube.ui.screens.shorts
 
 import android.view.LayoutInflater
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,7 +54,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,13 +64,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
@@ -70,6 +91,7 @@ import com.nobrain.hollowtube.data.innertube.VideoMetadata
 import com.nobrain.hollowtube.data.innertube.formatCompactCount
 import com.nobrain.hollowtube.ui.screens.player.createVideoPlayer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -77,6 +99,7 @@ import kotlinx.coroutines.withContext
 fun ShortsScreen(
     contentPadding: PaddingValues,
     session: YouTubeSession?,
+    onVideoWatched: (VideoItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var shorts by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
@@ -90,6 +113,12 @@ fun ShortsScreen(
     val metadataCache = remember { mutableStateMapOf<String, VideoMetadata>() }
     val inFlightMetadataIds = remember { mutableSetOf<String>() }
     val prefetchScope = rememberCoroutineScope()
+    var isHoldingAnyShort by remember { mutableStateOf(false) }
+    val topChromeAlpha by animateFloatAsState(
+        targetValue = if (isHoldingAnyShort) 0f else 1f,
+        animationSpec = tween(durationMillis = 150),
+        label = "ShortsTopChromeAlpha",
+    )
 
     LaunchedEffect(session?.pageId, retry) {
         isLoading = true
@@ -154,6 +183,7 @@ fun ShortsScreen(
                                     }
                                     if (engagement != null && (
                                             !engagement.likeCount.isNullOrBlank() ||
+                                                    engagement.likeStatus != null ||
                                                 !engagement.commentCount.isNullOrBlank() ||
                                                 !engagement.savedCount.isNullOrBlank()
                                             )
@@ -161,6 +191,7 @@ fun ShortsScreen(
                                         val existingMeta = metadataCache[id] ?: VideoMetadata()
                                         metadataCache[id] = existingMeta.copy(
                                             likeCount = engagement.likeCount ?: existingMeta.likeCount,
+                                            likeStatus = engagement.likeStatus ?: existingMeta.likeStatus,
                                             commentCount = engagement.commentCount ?: existingMeta.commentCount,
                                             savedCount = engagement.savedCount ?: existingMeta.savedCount,
                                         )
@@ -217,10 +248,17 @@ fun ShortsScreen(
                         video = item,
                         isActive = pagerState.currentPage == page,
                         bottomPadding = contentPadding.calculateBottomPadding(),
+                        session = session,
                         prefetchedMetadata = metadataCache[item.id],
+                        onVideoWatched = onVideoWatched,
                         onMetadataLoaded = { loaded ->
                             if (loaded.title != null || loaded.author != null || loaded.viewCount != null) {
                                 metadataCache[item.id] = loaded
+                            }
+                        },
+                        onHoldingChanged = { holding ->
+                            if (pagerState.currentPage == page) {
+                                isHoldingAnyShort = holding
                             }
                         },
                     )
@@ -230,7 +268,8 @@ fun ShortsScreen(
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = contentPadding.calculateTopPadding() - 58.dp, end = 14.dp),
+                .padding(top = contentPadding.calculateTopPadding() - 58.dp, end = 14.dp)
+                .graphicsLayer { alpha = topChromeAlpha },
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ShortTopAction(Icons.Rounded.SlowMotionVideo, "Shorts")
@@ -244,26 +283,59 @@ private fun ShortPage(
     video: VideoItem,
     isActive: Boolean,
     bottomPadding: Dp,
+    session: YouTubeSession?,
     prefetchedMetadata: VideoMetadata?,
+    onVideoWatched: (VideoItem) -> Unit,
     onMetadataLoaded: (VideoMetadata) -> Unit,
+    onHoldingChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val gestureScope = rememberCoroutineScope()
     var player by remember(video.id) { mutableStateOf<ExoPlayer?>(null) }
     var loading by remember(video.id) { mutableStateOf(false) }
-    var liked by remember(video.id) { mutableStateOf(false) }
+    var liked by remember(video.id) {
+        mutableStateOf(prefetchedMetadata?.likeStatus == "LIKE")
+    }
+    var isUpdatingLike by remember(video.id) { mutableStateOf(false) }
+    var watchedDurationMs by remember(video.id) { mutableLongStateOf(0L) }
+    var didRecordWatch by remember(video.id) { mutableStateOf(false) }
     var saved by remember(video.id) { mutableStateOf(false) }
+    var isPausedByUser by remember(video.id) { mutableStateOf(false) }
+    var isHoldingToPause by remember(video.id) { mutableStateOf(false) }
+    var isSeeking by remember(video.id) { mutableStateOf(false) }
+    var currentPosition by remember(video.id) { mutableFloatStateOf(0f) }
+    var duration by remember(video.id) { mutableFloatStateOf(1f) }
+    var didHoldOnCurrentPress by remember(video.id) { mutableStateOf(false) }
+    var wasPlayingBeforeHold by remember(video.id) { mutableStateOf(false) }
+    var wasPlayingBeforeSeek by remember(video.id) { mutableStateOf(false) }
+
+    val overlayAlpha by animateFloatAsState(
+        targetValue = if (isHoldingToPause) 0f else 1f,
+        animationSpec = tween(durationMillis = 150),
+        label = "ShortOverlayAlpha",
+    )
+
     val displayTitle = prefetchedMetadata?.title?.takeIf { it.isNotBlank() } ?: video.title
     val displayChannel = prefetchedMetadata?.author?.takeIf { it.isNotBlank() } ?: video.channelName
     val displayMetadata = video.metadataText?.takeIf { it.isNotBlank() }
         ?: formatViewCount(prefetchedMetadata?.viewCount)
 
+    LaunchedEffect(prefetchedMetadata?.likeStatus) {
+        prefetchedMetadata?.likeStatus?.let { liked = it == "LIKE" }
+    }
+
     LaunchedEffect(isActive, video.id) {
         if (!isActive) {
+            isHoldingToPause = false
+            isSeeking = false
+            onHoldingChanged(false)
             player?.pause()
             return@LaunchedEffect
         }
         if (player != null) {
-            player?.play()
+            if (!isPausedByUser && !isHoldingToPause && !isSeeking) {
+                player?.play()
+            }
             return@LaunchedEffect
         }
         loading = true
@@ -278,21 +350,46 @@ private fun ShortPage(
                         author = streams.author,
                         viewCount = streams.viewCount,
                         likeCount = prefetchedMetadata?.likeCount,
+                        likeStatus = prefetchedMetadata?.likeStatus,
                         commentCount = prefetchedMetadata?.commentCount,
                         savedCount = prefetchedMetadata?.savedCount,
                     ),
                 )
-                player = createVideoPlayer(context, streams)
-                player?.repeatMode = Player.REPEAT_MODE_ALL
-                player?.play()
+                player = createVideoPlayer(context, streams).apply {
+                    repeatMode = Player.REPEAT_MODE_ALL
+                    playWhenReady = !isPausedByUser && !isHoldingToPause && !isSeeking
+                }
             },
             onFailure = { },
         )
         loading = false
     }
 
+    LaunchedEffect(player, isActive) {
+        val activePlayer = player ?: return@LaunchedEffect
+        if (!isActive) return@LaunchedEffect
+        while (true) {
+            if (!isSeeking) {
+                currentPosition = activePlayer.currentPosition.coerceAtLeast(0L) / 1000f
+            }
+            if (activePlayer.isPlaying && !isSeeking) {
+                watchedDurationMs += 100L
+                if (!didRecordWatch && watchedDurationMs >= 10_000L) {
+                    didRecordWatch = true
+                    onVideoWatched(video)
+                }
+            }
+            duration = activePlayer.duration
+                .takeIf { it > 0L }
+                ?.div(1000f)
+                ?: 1f
+            delay(100L)
+        }
+    }
+
     DisposableEffect(video.id) {
         onDispose {
+            onHoldingChanged(false)
             player?.release()
             player = null
         }
@@ -330,76 +427,146 @@ private fun ShortPage(
                 )
             }
         }
+
+        // Шар жестів: клік — пауза/відтворення, затискання — TikTok-пауза без інтерфейсу
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(video.id, isActive) {
+                    detectTapGestures(
+                        onPress = {
+                            didHoldOnCurrentPress = false
+                            val holdJob = gestureScope.launch {
+                                delay(220L)
+                                didHoldOnCurrentPress = true
+                                isHoldingToPause = true
+                                wasPlayingBeforeHold = player?.isPlaying == true || !isPausedByUser
+                                onHoldingChanged(true)
+                                player?.pause()
+                            }
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                holdJob.cancel()
+                                if (isHoldingToPause) {
+                                    isHoldingToPause = false
+                                    onHoldingChanged(false)
+                                    if (wasPlayingBeforeHold && !isPausedByUser && !isSeeking) {
+                                        player?.play()
+                                    }
+                                }
+                            }
+                        },
+                        onTap = {
+                            if (!didHoldOnCurrentPress) {
+                                isPausedByUser = !isPausedByUser
+                                if (isPausedByUser) {
+                                    player?.pause()
+                                } else {
+                                    player?.play()
+                                }
+                            }
+                            didHoldOnCurrentPress = false
+                        },
+                    )
+                },
+        )
+
+        // Індикатор паузи по центру (лише при звичайній паузі кліком)
+        AnimatedVisibility(
+            visible = isPausedByUser && !isHoldingToPause && !isSeeking && player != null,
+            enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.85f),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.45f),
+                modifier = Modifier.size(64.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Відтворити",
+                        tint = Color.White,
+                        modifier = Modifier.size(38.dp),
+                    )
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(bottom = bottomPadding),
+                .padding(bottom = bottomPadding + 14.dp)
+                .graphicsLayer { alpha = overlayAlpha },
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 82.dp, bottom = 16.dp)
+                    .padding(start = 16.dp, end = 76.dp, bottom = 10.dp),
             ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        modifier = Modifier.size(38.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
-                        Surface(
-                            modifier = Modifier.size(38.dp),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    displayChannel.firstOrNull()?.uppercase() ?: "Y",
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                            }
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                displayChannel.firstOrNull()?.uppercase() ?: "Y",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
                         }
-                        Text(
-                            "@$displayChannel",
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Button(
-                            onClick = {},
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White,
-                                contentColor = Color.Black,
-                            ),
-                            shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        ) { Text("Підписатися", fontWeight = FontWeight.Bold) }
                     }
-                    Spacer(Modifier.size(10.dp))
                     Text(
-                        displayTitle,
+                        "@$displayChannel",
                         color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 3,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (!displayMetadata.isNullOrBlank()) {
-                        Spacer(Modifier.size(4.dp))
-                        Text(
-                            displayMetadata.orEmpty(),
-                            color = Color.White.copy(alpha = 0.82f),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
+                    Button(
+                        onClick = {},
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = Color.Black,
+                        ),
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    ) { Text("Підписатися", fontWeight = FontWeight.Bold) }
+                }
+                Spacer(Modifier.size(10.dp))
+                Text(
+                    displayTitle,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!displayMetadata.isNullOrBlank()) {
+                    Spacer(Modifier.size(4.dp))
+                    Text(
+                        displayMetadata.orEmpty(),
+                        color = Color.White.copy(alpha = 0.82f),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
+        }
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 10.dp, bottom = bottomPadding + 20.dp),
+                .padding(end = 10.dp, bottom = bottomPadding + 24.dp)
+                .graphicsLayer { alpha = overlayAlpha },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -412,7 +579,33 @@ private fun ShortPage(
                 icon = if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
                 contentDescription = "Подобається",
                 count = likeCountLabel,
-                onClick = { liked = !liked },
+                onClick = {
+                    if (isUpdatingLike) {
+                        return@ShortAction
+                    }
+                    if (session == null) {
+                        Toast.makeText(context, R.string.action_requires_sign_in, Toast.LENGTH_SHORT).show()
+                    } else {
+                        val wasLiked = liked
+                        val nextLiked = !wasLiked
+                        liked = nextLiked
+                        isUpdatingLike = true
+                        gestureScope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                InnerTubeClient.setVideoReaction(
+                                    video.id,
+                                    if (nextLiked) 1 else 0,
+                                    session,
+                                )
+                            }
+                            if (result.isFailure) {
+                                liked = wasLiked
+                                Toast.makeText(context, R.string.video_action_failed, Toast.LENGTH_SHORT).show()
+                            }
+                            isUpdatingLike = false
+                        }
+                    }
+                },
             )
             ShortAction(
                 icon = Icons.Rounded.ChatBubbleOutline,
@@ -436,21 +629,125 @@ private fun ShortPage(
                 contentDescription = "Ремікс",
                 onClick = {},
             )
-            Surface(
-                onClick = {
-                    if (player?.isPlaying == true) player?.pause() else player?.play()
-                },
-                modifier = Modifier.size(40.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-            ) {
-                Icon(
-                    Icons.Rounded.PlayArrow,
-                    contentDescription = "Відтворити",
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(9.dp),
+        }
+
+        // Полоска прогресу Shorts із підтримкою перемотування (ставить на паузу при затисканні/пролистуванні)
+        ShortProgressBar(
+            position = currentPosition,
+            duration = duration,
+            isSeeking = isSeeking,
+            onSeekStart = {
+                if (!isSeeking) {
+                    isSeeking = true
+                    wasPlayingBeforeSeek = player?.isPlaying == true || !isPausedByUser
+                    player?.pause()
+                }
+            },
+            onSeekChange = { newPos ->
+                currentPosition = newPos
+            },
+            onSeekEnd = {
+                player?.seekTo((currentPosition * 1000).toLong())
+                isSeeking = false
+                if (wasPlayingBeforeSeek && !isPausedByUser && !isHoldingToPause) {
+                    player?.play()
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .padding(bottom = bottomPadding)
+                .graphicsLayer { alpha = overlayAlpha },
+        )
+    }
+}
+
+@Composable
+private fun ShortProgressBar(
+    position: Float,
+    duration: Float,
+    isSeeking: Boolean,
+    onSeekStart: () -> Unit,
+    onSeekChange: (Float) -> Unit,
+    onSeekEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val safeDuration = duration.coerceAtLeast(1f)
+    val fraction = (position / safeDuration).coerceIn(0f, 1f)
+    var barWidthPx by remember { mutableIntStateOf(1) }
+    val trackHeight by animateDpAsState(
+        targetValue = if (isSeeking) 6.dp else 3.dp,
+        animationSpec = tween(durationMillis = 120),
+        label = "ShortTrackHeight",
+    )
+    val thumbSize by animateDpAsState(
+        targetValue = if (isSeeking) 12.dp else 0.dp,
+        animationSpec = tween(durationMillis = 120),
+        label = "ShortThumbSize",
+    )
+
+    Box(
+        modifier = modifier
+            .height(22.dp)
+            .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
+            .pointerInput(safeDuration) {
+                detectTapGestures(
+                    onPress = { offset ->
+                        onSeekStart()
+                        val target = (offset.x / barWidthPx).coerceIn(0f, 1f) * safeDuration
+                        onSeekChange(target)
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            onSeekEnd()
+                        }
+                    },
                 )
             }
+            .pointerInput(safeDuration) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        onSeekStart()
+                        val target = (offset.x / barWidthPx).coerceIn(0f, 1f) * safeDuration
+                        onSeekChange(target)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val target = (change.position.x / barWidthPx).coerceIn(0f, 1f) * safeDuration
+                        onSeekChange(target)
+                    },
+                    onDragEnd = { onSeekEnd() },
+                    onDragCancel = { onSeekEnd() },
+                )
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(trackHeight)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.28f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .fillMaxHeight()
+                    .background(Color.White),
+            )
+        }
+        if (thumbSize > 0.dp) {
+            Box(
+                modifier = Modifier
+                    .offset {
+                        val x = (fraction * barWidthPx - thumbSize.toPx() / 2f)
+                            .coerceIn(0f, (barWidthPx - thumbSize.toPx()).coerceAtLeast(0f))
+                        IntOffset(x.toInt(), 0)
+                    }
+                    .size(thumbSize)
+                    .background(Color.White, CircleShape),
+            )
         }
     }
 }

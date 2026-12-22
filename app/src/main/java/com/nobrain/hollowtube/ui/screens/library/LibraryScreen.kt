@@ -71,11 +71,14 @@ fun LibraryScreen(
     contentPadding: PaddingValues,
     detailContentPadding: PaddingValues,
     session: YouTubeSession?,
+    ownChannelId: String?,
+    watchHistory: List<VideoItem>,
     libraryState: LibraryState,
     playlistState: PlaylistState?,
     onRefresh: () -> Unit,
     onPlaylistClick: (LibraryPlaylist) -> Unit,
     onVideoClick: (VideoItem) -> Unit,
+    onViewOwnChannel: (String) -> Unit,
     onDetailVisibilityChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -96,6 +99,9 @@ fun LibraryScreen(
         if (playlist == null) {
             LibraryOverview(
                 contentPadding = contentPadding,
+                session = session,
+                ownChannelId = ownChannelId,
+                watchHistory = watchHistory,
                 libraryState = libraryState,
                 onRefresh = onRefresh,
                 onPlaylistClick = {
@@ -103,6 +109,7 @@ fun LibraryScreen(
                     onPlaylistClick(it)
                 },
                 onVideoClick = onVideoClick,
+                onViewOwnChannel = onViewOwnChannel,
             )
         } else {
             PlaylistDetails(
@@ -125,6 +132,87 @@ private enum class LibraryCategory {
 }
 
 @Composable
+private fun OwnChannelCard(
+    session: YouTubeSession,
+    channelId: String?,
+    onViewChannel: (String) -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!session.avatarUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = session.avatarUrl,
+                        contentDescription = session.accountName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape),
+                    )
+                } else {
+                    Text(
+                        text = session.initials,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = session.accountName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitle = session.accountHandle ?: session.accountEmail
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Button(
+                onClick = { channelId?.let(onViewChannel) },
+                enabled = channelId != null,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.library_view_own_channel),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun libraryFilterChipColors() =
     FilterChipDefaults.filterChipColors(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -138,56 +226,70 @@ private fun libraryFilterChipColors() =
 @Composable
 private fun LibraryOverview(
     contentPadding: PaddingValues,
+    session: YouTubeSession?,
+    ownChannelId: String?,
+    watchHistory: List<VideoItem>,
     libraryState: LibraryState,
     onRefresh: () -> Unit,
     onPlaylistClick: (LibraryPlaylist) -> Unit,
     onVideoClick: (VideoItem) -> Unit,
+    onViewOwnChannel: (String) -> Unit,
 ) {
     var selectedCategory by remember { mutableStateOf(LibraryCategory.Recent) }
     val library = (libraryState as? LibraryState.Success)?.library
+    val historyVideos = (watchHistory + library?.history.orEmpty())
+        .distinctBy { it.id }
+        .take(20)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (session != null) {
+            item(key = "library-own-channel") {
+                OwnChannelCard(
+                    session = session,
+                    channelId = ownChannelId,
+                    onViewChannel = onViewOwnChannel,
+                )
+            }
+        }
+
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionTitle(
                     title = stringResource(R.string.library_history),
                     onClick = onRefresh,
                 )
-                when (libraryState) {
-                    LibraryState.Loading -> LoadingRow()
-                    is LibraryState.Error -> InlineError(
-                        message = libraryState.message,
-                        onRetry = onRefresh,
-                    )
-                    is LibraryState.Success -> {
-                        if (libraryState.library.history.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.library_history_empty),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            )
-                        } else {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                contentPadding = PaddingValues(horizontal = 2.dp),
-                            ) {
-                                items(
-                                    items = libraryState.library.history,
-                                    key = { it.id },
-                                ) { video ->
-                                    HistoryVideoCard(
-                                        video = video,
-                                        onClick = { onVideoClick(video) },
-                                    )
-                                }
+                when {
+                    historyVideos.isNotEmpty() -> {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            contentPadding = PaddingValues(horizontal = 2.dp),
+                        ) {
+                            items(
+                                items = historyVideos,
+                                key = { it.id },
+                            ) { video ->
+                                HistoryVideoCard(
+                                    video = video,
+                                    onClick = { onVideoClick(video) },
+                                )
                             }
                         }
                     }
+                    libraryState == LibraryState.Loading -> LoadingRow()
+                    libraryState is LibraryState.Error -> InlineError(
+                        message = libraryState.message,
+                        onRetry = onRefresh,
+                    )
+                    else -> Text(
+                        text = stringResource(R.string.library_history_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
                 }
             }
         }
@@ -429,7 +531,7 @@ private fun PlaylistRow(
         Box(
             modifier = Modifier
                 .width(148.dp)
-                .aspectRatio(1.45f)
+                .aspectRatio(16f / 9f)
                 .clip(MaterialTheme.shapes.medium)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
@@ -513,6 +615,8 @@ private fun PlaylistDetails(
         }
     }
 
+    val horizontalPadding = Modifier.padding(horizontal = 16.dp)
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
@@ -520,7 +624,9 @@ private fun PlaylistDetails(
     ) {
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
@@ -542,7 +648,8 @@ private fun PlaylistDetails(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(1.55f)
+                    .then(horizontalPadding)
+                    .aspectRatio(16f / 9f)
                     .clip(MaterialTheme.shapes.extraLarge)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
@@ -565,7 +672,10 @@ private fun PlaylistDetails(
             }
         }
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = horizontalPadding,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = success?.playlist?.title ?: playlist.title,
                     style = MaterialTheme.typography.headlineMedium,
@@ -599,7 +709,9 @@ private fun PlaylistDetails(
                 onClick = { videos.firstOrNull()?.let(onVideoClick) },
                 enabled = videos.isNotEmpty(),
                 shape = CircleShape,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(horizontalPadding),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
@@ -610,7 +722,10 @@ private fun PlaylistDetails(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = horizontalPadding,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 PlaylistVideoFilter.entries.forEach { filter ->
                     FilterChip(
                         selected = videoFilter == filter,
@@ -646,18 +761,26 @@ private fun PlaylistDetails(
         }
         when (state) {
             null, PlaylistState.Loading -> item { LoadingRow() }
-            is PlaylistState.Error -> item { InlineError(state.message, onRetry) }
+            is PlaylistState.Error -> item {
+                Box(modifier = horizontalPadding) {
+                    InlineError(state.message, onRetry)
+                }
+            }
             is PlaylistState.Success -> {
                 if (videos.isEmpty()) {
                     item {
-                        EmptyLibraryState(
-                            icon = Icons.Rounded.VideoLibrary,
-                            message = stringResource(R.string.library_playlist_empty),
-                        )
+                        Box(modifier = horizontalPadding) {
+                            EmptyLibraryState(
+                                icon = Icons.Rounded.VideoLibrary,
+                                message = stringResource(R.string.library_playlist_empty),
+                            )
+                        }
                     }
                 } else {
                     items(videos, key = { it.id }) { video ->
-                        PlaylistVideoRow(video = video, onClick = { onVideoClick(video) })
+                        Box(modifier = horizontalPadding) {
+                            PlaylistVideoRow(video = video, onClick = { onVideoClick(video) })
+                        }
                     }
                 }
             }

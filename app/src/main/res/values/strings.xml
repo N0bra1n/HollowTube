@@ -31,11 +31,14 @@
     <string name="video_invalid_id">Не вдалося відкрити це відео.</string>
     <string name="video_loading">Завантаження відео…</string>
     <string name="video_playback_error">Не вдалося відтворити відео: %1$s</string>
+    <string name="video_action_failed">Не вдалося зберегти зміни.</string>
+    <string name="action_requires_sign_in">Увійдіть у HollowTube, щоб виконати цю дію.</string>
 
     <!-- Home Feed -->
     <string name="home_feed_error_title">Не вдалося завантажити рекомендації</string>
     <string name="home_feed_empty">Поки що немає відео для показу</string>
     <string name="home_feed_sign_in_hint">Увійди в Google акаунт у профілі, щоб отримати персональні рекомендації</string>
+    <string name="home_mix_badge">Мікс</string>
 
     <!-- Placeholder Screen Descriptions -->
     <string name="home_placeholder_subtitle">Стрічка рекомендацій буде тут</string>
@@ -80,4 +83,13 @@
     <string name="auth_profiles_empty">Не вдалося отримати список профілів цього акаунта.</string>
     <string name="auth_profiles_loading">Оновлення профілів…</string>
     <string name="auth_profile_selected">Поточний профіль</string>
+
+    <!-- Public channel profiles -->
+    <string name="channel_profile_error">Не вдалося завантажити канал.</string>
+    <string name="channel_profile_latest_release">Останній реліз</string>
+    <string name="channel_profile_popular_tracks">Найпопулярніші треки</string>
+    <string name="channel_profile_videos">Відео</string>
+    <string name="channel_profile_no_videos">На цьому каналі поки немає доступних відео.</string>
+    <string name="channel_profile_shuffle">Перемішати відео</string>
+    <string name="library_view_own_channel">Переглянути канал</string>
 </resources>

@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.navArgument
 import com.nobrain.hollowtube.data.auth.AuthState
 import com.nobrain.hollowtube.data.auth.YouTubeAccountProfile
 import com.nobrain.hollowtube.data.innertube.HomeFeedState
@@ -20,6 +22,7 @@ import com.nobrain.hollowtube.ui.screens.home.HomeScreen
 import com.nobrain.hollowtube.ui.screens.library.LibraryScreen
 import com.nobrain.hollowtube.ui.screens.login.LoginScreen
 import com.nobrain.hollowtube.ui.screens.notifications.NotificationsScreen
+import com.nobrain.hollowtube.ui.screens.profile.ChannelProfileScreen
 import com.nobrain.hollowtube.ui.screens.profile.ProfileScreen
 import com.nobrain.hollowtube.ui.screens.search.SearchScreen
 import com.nobrain.hollowtube.ui.screens.shorts.ShortsScreen
@@ -34,15 +37,20 @@ fun HollowTubeNavHost(
     availableProfiles: List<YouTubeAccountProfile>,
     isRefreshingProfiles: Boolean,
     homeFeedState: HomeFeedState,
+    watchHistory: List<VideoItem>,
     libraryState: LibraryState,
     playlistState: PlaylistState?,
     isHomeFeedRefreshing: Boolean,
+    homeScrollToTopTrigger: Int = 0,
     onRefreshHomeFeed: () -> Unit,
+    onLoadMoreHomeFeed: () -> Unit,
     onRefreshLibrary: () -> Unit,
     onOpenProfileClick: () -> Unit,
     onLibraryDetailVisibilityChanged: (Boolean) -> Unit,
     onPlaylistClick: (LibraryPlaylist) -> Unit,
     onVideoClick: (VideoItem) -> Unit,
+    onVideoWatched: (VideoItem) -> Unit,
+    onChannelClick: (String) -> Unit,
     onOpenLoginClick: () -> Unit,
     onLoginCaptured: (cookie: String, visitorData: String?, dataSyncId: String?) -> Unit,
     onSignOutClick: () -> Unit,
@@ -50,6 +58,10 @@ fun HollowTubeNavHost(
     onRefreshProfiles: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val session = (authState as? AuthState.SignedIn)?.session
+    val ownChannelId = session?.pageId?.takeIf { it.startsWith("UC") }
+        ?: availableProfiles.firstOrNull { it.isSelected }?.pageId?.takeIf { it.startsWith("UC") }
+
     NavHost(
         navController = navController,
         startDestination = HollowTubeDestination.Home.route,
@@ -62,26 +74,33 @@ fun HollowTubeNavHost(
                 contentPadding = contentPadding,
                 feedState = homeFeedState,
                 isRefreshing = isHomeFeedRefreshing,
+                scrollToTopTrigger = homeScrollToTopTrigger,
                 onRefresh = onRefreshHomeFeed,
+                onLoadMore = onLoadMoreHomeFeed,
                 onVideoClick = onVideoClick,
+                onChannelClick = onChannelClick,
             )
         }
         composable(HollowTubeDestination.Shorts.route) {
             ShortsScreen(
                 contentPadding = contentPadding,
                 session = (authState as? AuthState.SignedIn)?.session,
+                onVideoWatched = onVideoWatched,
             )
         }
         composable(HollowTubeDestination.Library.route) {
             LibraryScreen(
                 contentPadding = contentPadding,
                 detailContentPadding = playerContentPadding,
-                session = (authState as? AuthState.SignedIn)?.session,
+                session = session,
+                ownChannelId = ownChannelId,
+                watchHistory = watchHistory,
                 libraryState = libraryState,
                 playlistState = playlistState,
                 onRefresh = onRefreshLibrary,
                 onPlaylistClick = onPlaylistClick,
                 onVideoClick = onVideoClick,
+                onViewOwnChannel = onChannelClick,
                 onDetailVisibilityChanged = onLibraryDetailVisibilityChanged,
             )
         }
@@ -108,6 +127,19 @@ fun HollowTubeNavHost(
                 onSignOutClick = onSignOutClick,
                 onProfileSelected = onProfileSelected,
                 onRefreshProfiles = onRefreshProfiles,
+            )
+        }
+        composable(
+            route = HollowTubeDestination.ChannelProfile.route,
+            arguments = listOf(navArgument("channelId") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            ChannelProfileScreen(
+                channelId = requireNotNull(backStackEntry.arguments?.getString("channelId")),
+                session = (authState as? AuthState.SignedIn)?.session,
+                statusBarTopPadding = playerContentPadding.calculateTopPadding(),
+                navBarBottomPadding = playerContentPadding.calculateBottomPadding(),
+                onBackClick = { navController.popBackStack() },
+                onVideoClick = onVideoClick,
             )
         }
         composable(HollowTubeDestination.Login.route) {

@@ -53,6 +53,13 @@ sealed class HollowTubeDestination(
         titleRes = R.string.action_profile,
     )
 
+    data object ChannelProfile : HollowTubeDestination(
+        route = "channel/{channelId}",
+        titleRes = R.string.action_profile,
+    ) {
+        fun routeFor(channelId: String): String = "channel/$channelId"
+    }
+
     data object Login : HollowTubeDestination(
         route = "login",
         titleRes = R.string.auth_login_screen_title,
@@ -74,9 +81,10 @@ sealed class HollowTubeDestination(
             Notifications.route -> Notifications
             Search.route -> Search
             Profile.route -> Profile
+            ChannelProfile.route -> ChannelProfile
             Login.route -> Login
             Player.route -> Player
-            else -> Home
+            else -> if (route?.startsWith("channel/") == true) ChannelProfile else Home
         }
     }
 }

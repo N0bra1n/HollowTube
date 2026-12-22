@@ -11,7 +11,30 @@ data class VideoItem(
     val channelAvatarUrl: String? = null,
     val metadataText: String? = null,
     val durationText: String? = null,
+    val isMix: Boolean = false,
+    val mixPlaylistId: String? = null,
+    val channelId: String? = null,
 )
+
+data class ChannelProfile(
+    val id: String,
+    val name: String,
+    val handle: String? = null,
+    val description: String? = null,
+    val avatarUrl: String? = null,
+    val bannerUrl: String? = null,
+    val subscriberCount: String? = null,
+    val videoCount: String? = null,
+    val isArtist: Boolean = false,
+    val isSubscribed: Boolean? = null,
+    val videos: List<VideoItem> = emptyList(),
+)
+
+sealed interface ChannelProfileState {
+    data object Loading : ChannelProfileState
+    data class Success(val profile: ChannelProfile) : ChannelProfileState
+    data class Error(val message: String) : ChannelProfileState
+}
 
 data class VideoPlaybackStreams(
     val videoUrl: String,
@@ -31,6 +54,7 @@ data class VideoMetadata(
     val author: String? = null,
     val viewCount: String? = null,
     val likeCount: String? = null,
+    val likeStatus: String? = null,
     val commentCount: String? = null,
     val savedCount: String? = null,
 )
@@ -45,6 +69,8 @@ data class VideoComment(
 
 data class VideoEngagement(
     val likeCount: String? = null,
+    val likeStatus: String? = null,
+    val channelSubscribed: Boolean? = null,
     val commentCount: String? = null,
     val savedCount: String? = null,
     val commentsDisabled: Boolean = false,
@@ -105,6 +131,12 @@ sealed interface PlaylistState {
     data class Error(val message: String) : PlaylistState
 }
 
+data class HomeFeedPage(
+    val videos: List<VideoItem>,
+    val shorts: List<VideoItem> = emptyList(),
+    val continuationToken: String? = null,
+)
+
 /**
  * Стан головної стрічки рекомендацій.
  */
@@ -112,7 +144,10 @@ sealed interface HomeFeedState {
     data object Loading : HomeFeedState
     data class Success(
         val videos: List<VideoItem>,
+        val shorts: List<VideoItem> = emptyList(),
         val isPersonalized: Boolean,
+        val continuationToken: String? = null,
+        val isLoadingMore: Boolean = false,
     ) : HomeFeedState
     data class Error(val message: String) : HomeFeedState
 }

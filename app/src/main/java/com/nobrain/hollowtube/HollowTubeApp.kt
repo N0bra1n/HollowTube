@@ -17,6 +17,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -28,12 +29,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.Player
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.nobrain.hollowtube.data.auth.AuthRepository
 import com.nobrain.hollowtube.data.auth.AuthState
 import com.nobrain.hollowtube.data.auth.YouTubeAccountProfile
+import com.nobrain.hollowtube.data.history.WatchHistoryRepository
 import com.nobrain.hollowtube.data.innertube.HomeFeedState
 import com.nobrain.hollowtube.data.innertube.InnerTubeClient
 import com.nobrain.hollowtube.data.innertube.LibraryPlaylist
@@ -51,6 +54,7 @@ import com.nobrain.hollowtube.ui.theme.HollowTubeTheme
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -74,6 +78,18 @@ fun HollowTubeApp(
     val authState by authRepository.authState.collectAsState()
     val availableProfiles by authRepository.availableProfiles.collectAsState()
     val currentSession = (authState as? AuthState.SignedIn)?.session
+    val watchHistoryRepository = remember(context) { WatchHistoryRepository(context) }
+    var watchHistory by remember(watchHistoryRepository) {
+        mutableStateOf(watchHistoryRepository.getHistory())
+    }
+    val recordWatchedVideo: (VideoItem) -> Unit = { video ->
+        watchHistory = watchHistoryRepository.record(video)
+        currentSession?.let { session ->
+            coroutineScope.launch(Dispatchers.IO) {
+                InnerTubeClient.markVideoWatched(video.id, session)
+            }
+        }
+    }
 
     var homeFeedState by remember { mutableStateOf<HomeFeedState>(HomeFeedState.Loading) }
     var libraryState by remember { mutableStateOf<LibraryState>(LibraryState.Loading) }
@@ -85,11 +101,31 @@ fun HollowTubeApp(
     var activePlayer by remember { mutableStateOf<ExoPlayer?>(null) }
     var isPlayerExpanded by remember { mutableStateOf(false) }
     var isLibraryDetailOpen by remember { mutableStateOf(false) }
-    val collapseProgress = remember { Animatable(0f) }
+    var homeFeedRequestId by remember { mutableIntStateOf(0) }
+    var homeScrollToTopTrigger by remember { mutableIntStateOf(0) }
+    var libraryRequestId by remember { mutableIntStateOf(0) }
+    var playlistRequestId by remember { mutableIntStateOf(0) }
+    val collapseProgress = remember {
+        Animatable(0f).apply { updateBounds(0f, 1f) }
+    }
     val hazeState = rememberHazeState()
 
     LaunchedEffect(selectedVideo, activePlayer) {
         onPipEligibilityChanged(selectedVideo != null && activePlayer != null)
+    }
+
+    LaunchedEffect(activePlaybackVideo?.id, activePlayer, currentSession) {
+        val video = activePlaybackVideo ?: return@LaunchedEffect
+        val player = activePlayer ?: return@LaunchedEffect
+        var playedDurationMs = 0L
+        while (true) {
+            delay(1_000)
+            if (player.isPlaying) playedDurationMs += 1_000
+            if (playedDurationMs >= 10_000 || player.playbackState == Player.STATE_ENDED) {
+                recordWatchedVideo(video)
+                return@LaunchedEffect
+            }
+        }
     }
 
     LaunchedEffect(isPlayerExpanded, selectedVideo?.id) {
@@ -109,6 +145,9 @@ fun HollowTubeApp(
     }
 
     val loadHomeFeed: (Boolean) -> Unit = { pullToRefresh ->
+        val requestId = ++homeFeedRequestId
+        val previousSuccess = homeFeedState as? HomeFeedState.Success
+        val previousIds = previousSuccess?.videos?.map { it.id }?.toSet().orEmpty()
         coroutineScope.launch {
             if (pullToRefresh) {
                 isHomeFeedRefreshing = true
@@ -117,37 +156,104 @@ fun HollowTubeApp(
             }
 
             val result = withContext(Dispatchers.IO) {
-                InnerTubeClient.fetchHomeFeed(currentSession)
-            }
-            homeFeedState = result.fold(
-                onSuccess = { videos ->
-                    HomeFeedState.Success(
-                        videos = videos,
-                        isPersonalized = currentSession != null,
+                val page1Result = InnerTubeClient.fetchHomeFeedPage(currentSession)
+                page1Result.map { page1 ->
+                    val page2 = if (pullToRefresh && page1.continuationToken != null) {
+                        InnerTubeClient.fetchHomeFeedPage(currentSession, page1.continuationToken).getOrNull()
+                    } else {
+                        null
+                    }
+                    val combinedVideos = (page1.videos + page2?.videos.orEmpty()).distinctBy { it.id }
+                    val finalVideos = if (pullToRefresh) {
+                        val fresh = combinedVideos.filterNot { it.id in previousIds }.shuffled()
+                        val seen = combinedVideos.filter { it.id in previousIds }.shuffled()
+                        fresh + seen
+                    } else {
+                        combinedVideos
+                    }
+                    val homeShorts = (page1.shorts + page2?.shorts.orEmpty()).distinctBy { it.id }
+                    val extraShorts = if (homeShorts.size < 8) {
+                        InnerTubeClient.fetchShortsPage(currentSession).getOrNull()?.videos.orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                    val allShorts = (homeShorts + extraShorts).distinctBy { it.id }.shuffled()
+                    page1.copy(
+                        videos = finalVideos,
+                        shorts = allShorts,
+                        continuationToken = page2?.continuationToken ?: page1.continuationToken,
                     )
-                },
-                onFailure = { error ->
-                    HomeFeedState.Error(error.message ?: "Unknown error")
-                },
-            )
-            isHomeFeedRefreshing = false
+                }
+            }
+            if (requestId == homeFeedRequestId) {
+                homeFeedState = result.fold(
+                    onSuccess = { page ->
+                        HomeFeedState.Success(
+                            videos = page.videos,
+                            shorts = page.shorts,
+                            isPersonalized = currentSession != null,
+                            continuationToken = page.continuationToken,
+                        )
+                    },
+                    onFailure = { error ->
+                        HomeFeedState.Error(error.message ?: "Unknown error")
+                    },
+                )
+                isHomeFeedRefreshing = false
+            }
+        }
+    }
+
+    val loadMoreHomeFeed: () -> Unit = {
+        val current = homeFeedState as? HomeFeedState.Success
+        val token = current?.continuationToken
+        if (current != null && !current.isLoadingMore && !token.isNullOrBlank()) {
+            val requestId = homeFeedRequestId
+            homeFeedState = current.copy(isLoadingMore = true)
+            coroutineScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    InnerTubeClient.fetchHomeFeedPage(currentSession, token)
+                }
+                if (requestId == homeFeedRequestId) {
+                    homeFeedState = result.fold(
+                        onSuccess = { page ->
+                            val mergedVideos = (current.videos + page.videos).distinctBy { it.id }
+                            val mergedShorts = (current.shorts + page.shorts).distinctBy { it.id }
+                            current.copy(
+                                videos = mergedVideos,
+                                shorts = mergedShorts,
+                                continuationToken = page.continuationToken,
+                                isLoadingMore = false,
+                            )
+                        },
+                        onFailure = {
+                            current.copy(isLoadingMore = false)
+                        },
+                    )
+                }
+            }
         }
     }
 
     val loadLibrary: () -> Unit = {
+        val requestId = ++libraryRequestId
         coroutineScope.launch {
             val session = currentSession
             if (session == null) {
-                libraryState = LibraryState.Success(YouTubeLibrary())
+                if (requestId == libraryRequestId) {
+                    libraryState = LibraryState.Success(YouTubeLibrary())
+                }
             } else {
                 libraryState = LibraryState.Loading
                 val result = withContext(Dispatchers.IO) {
                     InnerTubeClient.fetchLibrary(session)
                 }
-                libraryState = result.fold(
-                    onSuccess = { LibraryState.Success(it) },
-                    onFailure = { LibraryState.Error(it.message ?: "Unknown error") },
-                )
+                if (requestId == libraryRequestId) {
+                    libraryState = result.fold(
+                        onSuccess = { LibraryState.Success(it) },
+                        onFailure = { LibraryState.Error(it.message ?: "Unknown error") },
+                    )
+                }
             }
         }
     }
@@ -167,8 +273,10 @@ fun HollowTubeApp(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = HollowTubeDestination.fromRoute(backStackEntry?.destination?.route)
     val showChrome = currentDestination != HollowTubeDestination.Login &&
+        currentDestination != HollowTubeDestination.ChannelProfile
+    val showTopChrome = showChrome &&
+        currentDestination != HollowTubeDestination.Shorts &&
         !(currentDestination == HollowTubeDestination.Library && isLibraryDetailOpen)
-    val showTopChrome = showChrome && currentDestination != HollowTubeDestination.Shorts
 
     val navigateSingleTop: (HollowTubeDestination) -> Unit = { destination ->
         navController.navigate(destination.route) {
@@ -240,14 +348,18 @@ fun HollowTubeApp(
                 availableProfiles = availableProfiles,
                 isRefreshingProfiles = isRefreshingProfiles,
                 homeFeedState = homeFeedState,
+                watchHistory = watchHistory,
                 libraryState = libraryState,
                 playlistState = playlistState,
                 isHomeFeedRefreshing = isHomeFeedRefreshing,
+                homeScrollToTopTrigger = homeScrollToTopTrigger,
                 onRefreshHomeFeed = { loadHomeFeed(true) },
+                onLoadMoreHomeFeed = loadMoreHomeFeed,
                 onRefreshLibrary = loadLibrary,
                 onOpenProfileClick = { navigateSingleTop(HollowTubeDestination.Profile) },
                 onLibraryDetailVisibilityChanged = { isLibraryDetailOpen = it },
                 onPlaylistClick = { playlist: LibraryPlaylist ->
+                    val requestId = ++playlistRequestId
                     val session = currentSession
                     if (session == null) {
                         playlistState = PlaylistState.Error(context.getString(R.string.library_auth_required))
@@ -257,14 +369,25 @@ fun HollowTubeApp(
                             val result = withContext(Dispatchers.IO) {
                                 InnerTubeClient.fetchPlaylist(session, playlist)
                             }
-                            playlistState = result.fold(
-                                onSuccess = { it },
-                                onFailure = { PlaylistState.Error(it.message ?: "Unknown error") },
-                            )
+                            if (requestId == playlistRequestId) {
+                                playlistState = result.fold(
+                                    onSuccess = { it },
+                                    onFailure = { PlaylistState.Error(it.message ?: "Unknown error") },
+                                )
+                            }
                         }
                     }
                 },
                 onVideoClick = openVideo,
+                onVideoWatched = { video ->
+                    recordWatchedVideo(video)
+                },
+                onChannelClick = { channelId ->
+                    isPlayerExpanded = false
+                    navController.navigate(HollowTubeDestination.ChannelProfile.routeFor(channelId)) {
+                        launchSingleTop = true
+                    }
+                },
                 onOpenLoginClick = {
                     navController.navigate(HollowTubeDestination.Login.route)
                 },
@@ -325,7 +448,15 @@ fun HollowTubeApp(
                 FloatingBottomBar(
                     currentDestination = currentDestination,
                     hazeState = hazeState,
-                    onTabSelected = { tab -> navigateSingleTop(tab.destination) },
+                    onTabSelected = { tab ->
+                        if (tab.destination == HollowTubeDestination.Home &&
+                            currentDestination == HollowTubeDestination.Home
+                        ) {
+                            homeScrollToTopTrigger++
+                        } else {
+                            navigateSingleTop(tab.destination)
+                        }
+                    },
                     onUploadClick = { navigateSingleTop(HollowTubeDestination.Upload) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -348,12 +479,19 @@ fun HollowTubeApp(
                     statusBarTopPadding = statusBarTopPadding,
                     miniPlayerBottomOffset = navBarBottomPadding + FloatingBottomBarTotalHeight + 12.dp,
                     activePlayer = activePlayer,
+                    session = currentSession,
                     onVideoClick = openVideo,
+                    onChannelClick = { channelId ->
+                        isPlayerExpanded = false
+                        navController.navigate(HollowTubeDestination.ChannelProfile.routeFor(channelId)) {
+                            launchSingleTop = true
+                        }
+                    },
                     onCollapse = minimizePlayer,
                     onExpand = expandMiniPlayer,
                     onClose = closeMiniPlayer,
                     onDragProgressChanged = { progress ->
-                        coroutineScope.launch { collapseProgress.snapTo(progress) }
+                        coroutineScope.launch { collapseProgress.snapTo(progress.coerceIn(0f, 1f)) }
                     },
                     onDragFinished = { velocityY ->
                         if (collapseProgress.value > 0.25f || velocityY > 1_200f) {
@@ -377,6 +515,8 @@ fun HollowTubeApp(
                                 activePlayer = player
                             }
                             activePlaybackVideo = readyVideo
+                        } else {
+                            player.release()
                         }
                     },
                 )

@@ -8,6 +8,7 @@ import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import android.widget.Toast
 import android.view.LayoutInflater
 import android.view.TextureView
 import androidx.core.view.WindowCompat
@@ -102,6 +103,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -162,6 +164,7 @@ import com.nobrain.hollowtube.data.innertube.VideoPlaybackStreams
 import com.nobrain.hollowtube.data.innertube.VideoItem
 import com.nobrain.hollowtube.data.innertube.formatCompactCount
 import com.nobrain.hollowtube.data.innertube.formatExactCount
+import com.nobrain.hollowtube.data.auth.YouTubeSession
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -170,6 +173,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -183,7 +187,9 @@ fun YouTubePlayerOverlay(
     statusBarTopPadding: Dp,
     miniPlayerBottomOffset: Dp,
     activePlayer: ExoPlayer?,
+    session: YouTubeSession?,
     onVideoClick: (VideoItem) -> Unit,
+    onChannelClick: (String) -> Unit,
     onCollapse: () -> Unit,
     onExpand: () -> Unit,
     onClose: () -> Unit,
@@ -207,10 +213,10 @@ fun YouTubePlayerOverlay(
 
     val likeCount = engagement.likeCount
 
-    LaunchedEffect(video.id) {
+    LaunchedEffect(video.id, session) {
         isLoadingComments = true
         val loaded = withContext(Dispatchers.IO) {
-            InnerTubeClient.fetchVideoEngagement(video.id).getOrNull()
+            InnerTubeClient.fetchVideoEngagement(video.id, session).getOrNull()
         } ?: VideoEngagement()
         engagement = loaded
         if (loaded.comments.isNotEmpty()) {
@@ -290,29 +296,30 @@ fun YouTubePlayerOverlay(
             videoAspectRatio <= 1.15f -> videoAspectRatio.coerceAtLeast(9f / 16f)
             else -> 16f / 9f
         }
+        val progress = collapseProgress.coerceIn(0f, 1f)
         val expandedVideoHeight = (screenWidth / inlineAspectRatio)
             .coerceAtMost((screenHeight - statusBarTopPadding - 96.dp).coerceAtLeast(miniHeight))
-        val currentVideoWidth = if (fillWholeWindow) screenWidth else lerp(screenWidth, miniWidth, collapseProgress)
-        val currentVideoHeight = if (fillWholeWindow) screenHeight else lerp(expandedVideoHeight, miniHeight, collapseProgress)
+        val currentVideoWidth = if (fillWholeWindow) screenWidth else lerp(screenWidth, miniWidth, progress)
+        val currentVideoHeight = if (fillWholeWindow) screenHeight else lerp(expandedVideoHeight, miniHeight, progress)
         val targetMiniX = (screenWidth - miniWidth - 16.dp).coerceAtLeast(0.dp)
         val targetMiniY = (screenHeight - miniPlayerBottomOffset - miniHeight).coerceAtLeast(0.dp)
-        val currentVideoX = if (fillWholeWindow) 0.dp else lerp(0.dp, targetMiniX, collapseProgress)
-        val currentVideoY = if (fillWholeWindow) 0.dp else lerp(statusBarTopPadding, targetMiniY, collapseProgress)
-        val currentCornerRadius = if (fillWholeWindow) 0.dp else lerp(0.dp, 16.dp, collapseProgress)
+        val currentVideoX = if (fillWholeWindow) 0.dp else lerp(0.dp, targetMiniX, progress)
+        val currentVideoY = if (fillWholeWindow) 0.dp else lerp(statusBarTopPadding, targetMiniY, progress)
+        val currentCornerRadius = if (fillWholeWindow) 0.dp else lerp(0.dp, 16.dp, progress).coerceAtLeast(0.dp)
         val density = LocalDensity.current
         val minXOffsetPx = with(density) { (16.dp - targetMiniX).toPx() }.coerceAtMost(0f)
         val minYOffsetPx = with(density) { (statusBarTopPadding + 8.dp - targetMiniY).toPx() }.coerceAtMost(0f)
-        val effectiveOffsetXPx = if (fillWholeWindow) 0f else miniOffsetXPx * collapseProgress
-        val effectiveOffsetYPx = if (fillWholeWindow) 0f else miniOffsetYPx * collapseProgress
+        val effectiveOffsetXPx = if (fillWholeWindow) 0f else miniOffsetXPx * progress
+        val effectiveOffsetYPx = if (fillWholeWindow) 0f else miniOffsetYPx * progress
 
-        val backgroundAlpha = if (fillWholeWindow) 1f else (1f - collapseProgress * 1.8f).coerceIn(0f, 1f)
-        val detailsAlpha = if (fillWholeWindow) 0f else (1f - collapseProgress * 2.4f).coerceIn(0f, 1f)
+        val backgroundAlpha = if (fillWholeWindow) 1f else (1f - progress * 1.8f).coerceIn(0f, 1f)
+        val detailsAlpha = if (fillWholeWindow) 0f else (1f - progress * 2.4f).coerceIn(0f, 1f)
         val fullControlsAlpha = when {
             isInPipMode -> 0f
             inFullscreen -> 1f
-            else -> (1f - collapseProgress * 3.0f).coerceIn(0f, 1f)
+            else -> (1f - progress * 3.0f).coerceIn(0f, 1f)
         }
-        val miniControlsAlpha = if (fillWholeWindow) 0f else ((collapseProgress - 0.65f) / 0.35f).coerceIn(0f, 1f)
+        val miniControlsAlpha = if (fillWholeWindow) 0f else ((progress - 0.65f) / 0.35f).coerceIn(0f, 1f)
 
         if (backgroundAlpha > 0.01f) {
             Box(
@@ -375,7 +382,7 @@ fun YouTubePlayerOverlay(
                     .padding(top = currentVideoY + currentVideoHeight)
                     .graphicsLayer {
                         alpha = detailsAlpha
-                        translationY = collapseProgress * 96.dp.toPx()
+                        translationY = progress * 96.dp.toPx()
                     },
             ) {
                 LazyColumn(
@@ -387,6 +394,10 @@ fun YouTubePlayerOverlay(
                         VideoDetails(
                             video = video,
                             likeCount = likeCount,
+                            likeStatus = engagement.likeStatus,
+                            isInitiallySubscribed = engagement.channelSubscribed,
+                            session = session,
+                            onChannelClick = onChannelClick,
                             onExpandDetails = { showDescriptionSheet = true },
                         )
                     }
@@ -461,7 +472,7 @@ fun YouTubePlayerOverlay(
                 }
                 .size(width = currentVideoWidth, height = currentVideoHeight)
                 .shadow(
-                    elevation = if (fillWholeWindow) 0.dp else lerp(0.dp, 10.dp, collapseProgress),
+                    elevation = if (fillWholeWindow) 0.dp else lerp(0.dp, 10.dp, progress).coerceAtLeast(0.dp),
                     shape = playerShape,
                 )
                 .clip(playerShape)
@@ -575,13 +586,75 @@ private fun FrostedPlayerControlButton(
 private fun VideoDetails(
     video: VideoItem,
     likeCount: String?,
+    likeStatus: String?,
+    isInitiallySubscribed: Boolean?,
+    session: YouTubeSession?,
+    onChannelClick: (String) -> Unit,
     onExpandDetails: () -> Unit,
 ) {
     var isSubscribed by remember(video.id) { mutableStateOf(false) }
     var reaction by remember(video.id) { mutableIntStateOf(0) }
+    var isUpdatingReaction by remember(video.id) { mutableStateOf(false) }
+    var isUpdatingSubscription by remember(video.id) { mutableStateOf(false) }
     var titleHasOverflow by remember(video.id) { mutableStateOf(false) }
     var metaHasOverflow by remember(video.id) { mutableStateOf(false) }
     val bgColor = MaterialTheme.colorScheme.background
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(video.id, likeStatus, isInitiallySubscribed) {
+        reaction = when (likeStatus) {
+            "LIKE" -> 1
+            "DISLIKE" -> -1
+            else -> 0
+        }
+        isSubscribed = isInitiallySubscribed == true
+    }
+
+    fun submitReaction(nextReaction: Int) {
+        val activeSession = session
+        if (activeSession == null) {
+            Toast.makeText(context, R.string.action_requires_sign_in, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val previousReaction = reaction
+        reaction = nextReaction
+        isUpdatingReaction = true
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                InnerTubeClient.setVideoReaction(video.id, nextReaction, activeSession)
+            }
+            if (result.isFailure) {
+                reaction = previousReaction
+                Toast.makeText(context, R.string.video_action_failed, Toast.LENGTH_SHORT).show()
+            }
+            isUpdatingReaction = false
+        }
+    }
+
+    fun toggleSubscription() {
+        val activeSession = session
+        val channelId = video.channelId
+        if (activeSession == null) {
+            Toast.makeText(context, R.string.action_requires_sign_in, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (channelId.isNullOrBlank()) return
+        val wasSubscribed = isSubscribed
+        val nextSubscription = !wasSubscribed
+        isSubscribed = nextSubscription
+        isUpdatingSubscription = true
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                InnerTubeClient.setChannelSubscription(channelId, nextSubscription, activeSession)
+            }
+            if (result.isFailure) {
+                isSubscribed = wasSubscribed
+                Toast.makeText(context, R.string.video_action_failed, Toast.LENGTH_SHORT).show()
+            }
+            isUpdatingSubscription = false
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -660,16 +733,27 @@ private fun VideoDetails(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ChannelAvatar(video = video, size = 38.dp)
-            Text(
-                text = video.channelName,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(CircleShape)
+                    .clickable(enabled = video.channelId != null) {
+                        video.channelId?.let(onChannelClick)
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ChannelAvatar(video = video, size = 38.dp)
+                Text(
+                    text = video.channelName,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Button(
-                onClick = { isSubscribed = !isSubscribed },
+                onClick = ::toggleSubscription,
+                enabled = video.channelId != null && !isUpdatingSubscription,
                 shape = CircleShape,
                 modifier = Modifier.height(38.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp),
@@ -696,14 +780,16 @@ private fun VideoDetails(
                     contentDescription = stringResource(R.string.video_like),
                     icon = if (reaction == 1) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
                     label = likeCountLabel,
-                    onClick = { reaction = if (reaction == 1) 0 else 1 },
+                    enabled = !isUpdatingReaction,
+                    onClick = { submitReaction(if (reaction == 1) 0 else 1) },
                 )
                 ReactionButton(
                     selected = reaction == -1,
                     isStart = false,
                     contentDescription = stringResource(R.string.video_dislike),
                     icon = if (reaction == -1) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
-                    onClick = { reaction = if (reaction == -1) 0 else -1 },
+                    enabled = !isUpdatingReaction,
+                    onClick = { submitReaction(if (reaction == -1) 0 else -1) },
                 )
             }
             Surface(
@@ -732,6 +818,7 @@ private fun ReactionButton(
     contentDescription: String,
     icon: ImageVector,
     onClick: () -> Unit,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
     label: String? = null,
 ) {
@@ -757,6 +844,7 @@ private fun ReactionButton(
     }
     Surface(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier
             .widthIn(min = 42.dp)
             .height(38.dp),
@@ -1390,13 +1478,15 @@ private fun YouTubePlayerSurface(
     var selectedQualityUrl by remember(video.id) { mutableStateOf<String?>(null) }
     var selectedAudioUrl by remember(video.id) { mutableStateOf<String?>(null) }
     var selectedCaptionUrl by remember(video.id) { mutableStateOf<String?>(null) }
+    var playerInstanceKey by remember(video.id) { mutableIntStateOf(0) }
+    var pendingResumePositionMs by remember(video.id) { mutableStateOf(0L) }
     val context = LocalContext.current
     val playerHazeState = rememberHazeState()
     val collapseRangePx = with(LocalDensity.current) { 320.dp.toPx() }
     var playerViewRef by remember(video.id) { mutableStateOf<PlayerView?>(null) }
 
-    LaunchedEffect(video.id, retry, activePlayer) {
-        if (activePlayer != null) {
+    LaunchedEffect(video.id, retry, playerInstanceKey, activePlayer) {
+        if (activePlayer != null && playerInstanceKey == 0) {
             isLoading = false
             loadError = null
         }
@@ -1419,22 +1509,25 @@ private fun YouTubePlayerSurface(
         }
     }
 
+    val reusablePlayer = if (playerInstanceKey == 0) activePlayer else null
     val player = remember(
         video.id,
         streams,
         context,
-        activePlayer,
+        reusablePlayer,
+        playerInstanceKey,
         selectedQualityUrl,
         selectedAudioUrl,
         selectedCaptionUrl,
     ) {
-        activePlayer ?: streams?.let {
+        reusablePlayer ?: streams?.let {
             createVideoPlayer(
                 context = context,
                 streams = it,
                 videoUrl = selectedQualityUrl ?: it.videoUrl,
                 audioUrl = selectedAudioUrl ?: it.audioUrl,
                 captionUrl = selectedCaptionUrl,
+                startPositionMs = pendingResumePositionMs,
             )
         }
     }
@@ -1448,10 +1541,9 @@ private fun YouTubePlayerSurface(
                     if (autoRecoveryCount < 2) {
                         autoRecoveryCount++
                         playerError = null
-                        val resumePosMs = activePlayer.currentPosition.coerceAtLeast(0L)
-                        activePlayer.seekTo(resumePosMs)
-                        activePlayer.prepare()
-                        activePlayer.playWhenReady = true
+                        pendingResumePositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
+                        streams = null
+                        playerInstanceKey++
                     } else {
                         playerError = error.message ?: "Playback failed"
                     }
@@ -1502,18 +1594,20 @@ private fun YouTubePlayerSurface(
             isPlaying = activePlayer.isPlaying
             val textureView = playerViewRef?.videoSurfaceView as? TextureView
             if (isExpanded && !isFullscreen && textureView != null && textureView.isAvailable) {
-                val frameSample = textureView.getBitmap(24, 14)
-                if (frameSample != null) {
-                    val cropHeight = (frameSample.height / 3).coerceAtLeast(1)
-                    val topStrip = android.graphics.Bitmap.createBitmap(
-                        frameSample,
-                        0,
-                        0,
-                        frameSample.width,
-                        cropHeight,
-                    )
-                    frameSample.recycle()
-                    onAmbientBitmapUpdated(topStrip.asImageBitmap())
+                runCatching {
+                    val frameSample = textureView.getBitmap(24, 14)
+                    if (frameSample != null) {
+                        val cropHeight = (frameSample.height / 3).coerceAtLeast(1)
+                        val topStrip = android.graphics.Bitmap.createBitmap(
+                            frameSample,
+                            0,
+                            0,
+                            frameSample.width,
+                            cropHeight,
+                        )
+                        frameSample.recycle()
+                        onAmbientBitmapUpdated(topStrip.asImageBitmap())
+                    }
                 }
             }
             delay(300)
@@ -2177,6 +2271,7 @@ internal fun createVideoPlayer(
     videoUrl: String = streams.videoUrl,
     audioUrl: String = streams.audioUrl,
     captionUrl: String? = null,
+    startPositionMs: Long = 0L,
 ): ExoPlayer {
     val videoSource = ProgressiveMediaSource.Factory(
         FiniteRangeDataSource.Factory(VIDEO_RANGE_CHUNK_SIZE),
@@ -2189,7 +2284,7 @@ internal fun createVideoPlayer(
     } else {
         val subtitleSource = ProgressiveMediaSource.Factory(
             androidx.media3.datasource.DefaultHttpDataSource.Factory()
-                .setUserAgent("com.google.android.youtube/20.14.43"),
+                .setUserAgent("com.google.android.apps.youtube.vr.oculus/1.60.19"),
         ).createMediaSource(
             MediaItem.Builder()
                 .setUri(captionUrl)
@@ -2221,6 +2316,9 @@ internal fun createVideoPlayer(
         .build()
         .apply {
             setMediaSource(mediaSource)
+            if (startPositionMs > 0L) {
+                seekTo(startPositionMs)
+            }
             playWhenReady = true
             prepare()
         }
@@ -2285,6 +2383,9 @@ private class FiniteRangeDataSource(
             val read = try {
                 inputStream?.read(buffer, offset, requested) ?: -1
             } catch (error: IOException) {
+                if (error is java.io.InterruptedIOException || Thread.currentThread().isInterrupted) {
+                    throw error
+                }
                 if (consecutiveRetries < MAX_CHUNK_RETRIES) {
                     consecutiveRetries++
                     Log.w(TAG, "Read interrupted at byte $position, retrying ($consecutiveRetries/$MAX_CHUNK_RETRIES)", error)
@@ -2358,10 +2459,8 @@ private class FiniteRangeDataSource(
                     setRequestProperty("Range", "bytes=$position-${position + requestedLength - 1}")
                     setRequestProperty(
                         "User-Agent",
-                        "com.google.android.youtube/20.14.43 (Linux; U; Android 15; en_US; Mobile; Build/AP3A.241005.015)",
+                        "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
                     )
-                    setRequestProperty("Origin", "https://www.youtube.com")
-                    setRequestProperty("Referer", "https://www.youtube.com/")
                     setRequestProperty("Accept", "*/*")
                     setRequestProperty("Accept-Encoding", "identity")
                 }
@@ -2435,6 +2534,9 @@ private class FiniteRangeDataSource(
                 throw IOException("YouTube media server returned HTTP $responseCode at byte $position")
             } catch (error: IOException) {
                 request?.disconnect()
+                if (error is java.io.InterruptedIOException || Thread.currentThread().isInterrupted) {
+                    throw error
+                }
                 lastError = error
                 if (attempt < MAX_CHUNK_RETRIES) {
                     attempt++

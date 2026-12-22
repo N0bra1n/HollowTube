@@ -32,11 +32,11 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,7 +74,6 @@ fun LibraryScreen(
     libraryState: LibraryState,
     playlistState: PlaylistState?,
     onRefresh: () -> Unit,
-    onProfileClick: () -> Unit,
     onPlaylistClick: (LibraryPlaylist) -> Unit,
     onVideoClick: (VideoItem) -> Unit,
     onDetailVisibilityChanged: (Boolean) -> Unit,
@@ -97,10 +96,8 @@ fun LibraryScreen(
         if (playlist == null) {
             LibraryOverview(
                 contentPadding = contentPadding,
-                session = session,
                 libraryState = libraryState,
                 onRefresh = onRefresh,
-                onProfileClick = onProfileClick,
                 onPlaylistClick = {
                     selectedPlaylist = it
                     onPlaylistClick(it)
@@ -128,12 +125,21 @@ private enum class LibraryCategory {
 }
 
 @Composable
+private fun libraryFilterChipColors() =
+    FilterChipDefaults.filterChipColors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        labelColor = MaterialTheme.colorScheme.onSurface,
+        selectedContainerColor = MaterialTheme.colorScheme.primary,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+        selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimary,
+    )
+
+@Composable
 private fun LibraryOverview(
     contentPadding: PaddingValues,
-    session: YouTubeSession?,
     libraryState: LibraryState,
     onRefresh: () -> Unit,
-    onProfileClick: () -> Unit,
     onPlaylistClick: (LibraryPlaylist) -> Unit,
     onVideoClick: (VideoItem) -> Unit,
 ) {
@@ -143,16 +149,8 @@ private fun LibraryOverview(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
-            AccountHeader(
-                session = session,
-                onProfileClick = onProfileClick,
-                onRefresh = onRefresh,
-            )
-        }
-
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionTitle(
@@ -208,6 +206,9 @@ private fun LibraryOverview(
                             selected = selectedCategory == LibraryCategory.Recent,
                             onClick = { selectedCategory = LibraryCategory.Recent },
                             label = { Text(stringResource(R.string.library_recent)) },
+                            shape = CircleShape,
+                            border = null,
+                            colors = libraryFilterChipColors(),
                         )
                     }
                     item {
@@ -222,6 +223,9 @@ private fun LibraryOverview(
                                     modifier = Modifier.size(18.dp),
                                 )
                             },
+                            shape = CircleShape,
+                            border = null,
+                            colors = libraryFilterChipColors(),
                         )
                     }
                     item {
@@ -229,6 +233,9 @@ private fun LibraryOverview(
                             selected = selectedCategory == LibraryCategory.Playlists,
                             onClick = { selectedCategory = LibraryCategory.Playlists },
                             label = { Text(stringResource(R.string.library_playlists)) },
+                            shape = CircleShape,
+                            border = null,
+                            colors = libraryFilterChipColors(),
                         )
                     }
                 }
@@ -280,106 +287,6 @@ private fun LibraryOverview(
             }
         }
         item { Spacer(modifier = Modifier.height(8.dp)) }
-    }
-}
-
-@Composable
-private fun AccountHeader(
-    session: YouTubeSession?,
-    onProfileClick: () -> Unit,
-    onRefresh: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .clickable(onClick = onProfileClick)
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.library_account),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = session?.accountName ?: stringResource(R.string.library_sign_in),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            IconButton(onClick = onRefresh) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = stringResource(R.string.action_retry),
-                )
-            }
-            IconButton(onClick = onProfileClick) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = stringResource(R.string.action_profile),
-                )
-            }
-        }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AccountAvatar(session = session, size = 72.dp)
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = session?.accountName ?: stringResource(R.string.library_sign_in),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val handle = session?.accountHandle ?: session?.accountEmail
-                if (!handle.isNullOrBlank()) {
-                    Text(
-                        text = handle,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
-                onClick = onProfileClick,
-                shape = CircleShape,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = stringResource(R.string.library_manage_profile),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            OutlinedButton(
-                onClick = onRefresh,
-                shape = CircleShape,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = stringResource(R.string.library_refresh),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
     }
 }
 
@@ -448,7 +355,6 @@ private fun HistoryVideoCard(
     Column(
         modifier = Modifier
             .width(190.dp)
-            .clip(MaterialTheme.shapes.large)
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -709,6 +615,9 @@ private fun PlaylistDetails(
                     FilterChip(
                         selected = videoFilter == filter,
                         onClick = { videoFilter = filter },
+                        shape = CircleShape,
+                        border = null,
+                        colors = libraryFilterChipColors(),
                         label = {
                             Text(
                                 stringResource(

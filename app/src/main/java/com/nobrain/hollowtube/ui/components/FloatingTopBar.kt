@@ -77,7 +77,7 @@ fun FloatingTopBar(
                 .height(TopBarHeight),
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 4.dp,
+            shadowElevation = 0.dp,
         ) {
             Box(
                 modifier = Modifier.padding(horizontal = 18.dp),
@@ -127,7 +127,7 @@ fun FloatingTopBar(
             } else {
                 MaterialTheme.colorScheme.surfaceContainerHigh
             },
-            shadowElevation = 4.dp,
+            shadowElevation = 0.dp,
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Box(
@@ -197,7 +197,7 @@ private fun FloatingCircleIconButton(
             .clickable(role = Role.Button, onClick = onClick),
         shape = CircleShape,
         color = containerColor,
-        shadowElevation = 4.dp,
+        shadowElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(

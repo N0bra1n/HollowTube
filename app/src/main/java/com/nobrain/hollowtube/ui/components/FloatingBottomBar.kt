@@ -7,6 +7,7 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -42,6 +44,10 @@ import com.nobrain.hollowtube.R
 import com.nobrain.hollowtube.ui.navigation.BottomNavTab
 import com.nobrain.hollowtube.ui.navigation.HollowTubeDestination
 import com.nobrain.hollowtube.ui.theme.HollowTubeTheme
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 
 private val BottomBarHeight = 52.dp
 private val TabPillHeight = 42.dp
@@ -54,11 +60,31 @@ private val TabPillHeight = 42.dp
 @Composable
 fun FloatingBottomBar(
     currentDestination: HollowTubeDestination,
+    hazeState: HazeState? = null,
     onTabSelected: (BottomNavTab) -> Unit,
     onUploadClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isUploadSelected = currentDestination == HollowTubeDestination.Upload
+    val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+    val glassFallbackColor = surfaceHigh.copy(alpha = 0.72f)
+    val glassTintColor = surfaceHigh.copy(alpha = 0.52f)
+    val glassBorder = BorderStroke(
+        width = 0.75.dp,
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f),
+            ),
+        ),
+    )
+    val glassHazeStyle = HazeStyle(
+        backgroundColor = surfaceHigh,
+        tint = HazeTint(glassTintColor),
+        blurRadius = 28.dp,
+        noiseFactor = 0.08f,
+        fallbackTint = HazeTint(glassFallbackColor),
+    )
 
     Row(
         modifier = modifier
@@ -70,10 +96,20 @@ fun FloatingBottomBar(
     ) {
         // Основна пілюля з вкладками навігації
         Surface(
-            modifier = Modifier.height(BottomBarHeight),
+            modifier = Modifier
+                .height(BottomBarHeight)
+                .clip(CircleShape)
+                .then(
+                    if (hazeState != null) {
+                        Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
+                    } else {
+                        Modifier
+                    },
+                ),
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 6.dp,
+            color = if (hazeState != null) Color.Transparent else glassFallbackColor,
+            border = glassBorder,
+            shadowElevation = 0.dp,
         ) {
             Row(
                 modifier = Modifier
@@ -99,8 +135,10 @@ fun FloatingBottomBar(
         val uploadBgColor by animateColorAsState(
             targetValue = if (isUploadSelected) {
                 MaterialTheme.colorScheme.primary
+            } else if (hazeState != null) {
+                Color.Transparent
             } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh
+                glassFallbackColor
             },
             animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
             label = "UploadButtonBgColor",
@@ -119,10 +157,18 @@ fun FloatingBottomBar(
             modifier = Modifier
                 .size(BottomBarHeight)
                 .clip(CircleShape)
+                .then(
+                    if (hazeState != null && !isUploadSelected) {
+                        Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
+                    } else {
+                        Modifier
+                    },
+                )
                 .clickable(role = Role.Button, onClick = onUploadClick),
             shape = CircleShape,
             color = uploadBgColor,
-            shadowElevation = 6.dp,
+            border = if (isUploadSelected) null else glassBorder,
+            shadowElevation = 0.dp,
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(

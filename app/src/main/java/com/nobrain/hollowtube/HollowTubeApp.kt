@@ -1,12 +1,14 @@
 package com.nobrain.hollowtube
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -21,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -38,13 +41,15 @@ import com.nobrain.hollowtube.data.innertube.LibraryState
 import com.nobrain.hollowtube.data.innertube.PlaylistState
 import com.nobrain.hollowtube.data.innertube.YouTubeLibrary
 import com.nobrain.hollowtube.data.innertube.VideoItem
-import com.nobrain.hollowtube.ui.screens.player.InAppMiniPlayer
+import com.nobrain.hollowtube.ui.screens.player.YouTubePlayerOverlay
 import androidx.media3.exoplayer.ExoPlayer
 import com.nobrain.hollowtube.ui.components.FloatingBottomBar
 import com.nobrain.hollowtube.ui.components.FloatingTopBar
 import com.nobrain.hollowtube.ui.navigation.HollowTubeDestination
 import com.nobrain.hollowtube.ui.navigation.HollowTubeNavHost
 import com.nobrain.hollowtube.ui.theme.HollowTubeTheme
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -59,6 +64,8 @@ private val FloatingBottomBarTotalHeight = 68.dp
  */
 @Composable
 fun HollowTubeApp(
+    isInPipMode: Boolean = false,
+    onPipEligibilityChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -76,8 +83,26 @@ fun HollowTubeApp(
     var selectedVideo by remember { mutableStateOf<VideoItem?>(null) }
     var activePlaybackVideo by remember { mutableStateOf<VideoItem?>(null) }
     var activePlayer by remember { mutableStateOf<ExoPlayer?>(null) }
-    var isMiniPlayerVisible by remember { mutableStateOf(false) }
+    var isPlayerExpanded by remember { mutableStateOf(false) }
     var isLibraryDetailOpen by remember { mutableStateOf(false) }
+    val collapseProgress = remember { Animatable(0f) }
+    val hazeState = rememberHazeState()
+
+    LaunchedEffect(selectedVideo, activePlayer) {
+        onPipEligibilityChanged(selectedVideo != null && activePlayer != null)
+    }
+
+    LaunchedEffect(isPlayerExpanded, selectedVideo?.id) {
+        if (selectedVideo != null) {
+            collapseProgress.animateTo(
+                targetValue = if (isPlayerExpanded) 0f else 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.88f,
+                    stiffness = 360f,
+                ),
+            )
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { activePlayer?.release() }
@@ -142,8 +167,8 @@ fun HollowTubeApp(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = HollowTubeDestination.fromRoute(backStackEntry?.destination?.route)
     val showChrome = currentDestination != HollowTubeDestination.Login &&
-        currentDestination != HollowTubeDestination.Player &&
         !(currentDestination == HollowTubeDestination.Library && isLibraryDetailOpen)
+    val showTopChrome = showChrome && currentDestination != HollowTubeDestination.Shorts
 
     val navigateSingleTop: (HollowTubeDestination) -> Unit = { destination ->
         navController.navigate(destination.route) {
@@ -156,37 +181,26 @@ fun HollowTubeApp(
     }
 
     val openVideo: (VideoItem) -> Unit = { video ->
-        if (activePlaybackVideo?.id != video.id) {
+        val wasEmpty = selectedVideo == null
+        if (activePlaybackVideo?.id != video.id && selectedVideo?.id != video.id) {
             activePlayer?.release()
             activePlayer = null
             activePlaybackVideo = null
         }
         selectedVideo = video
-        isMiniPlayerVisible = false
-        if (currentDestination != HollowTubeDestination.Player) {
-            navController.navigate(HollowTubeDestination.Player.route)
+        isPlayerExpanded = true
+        if (wasEmpty) {
+            coroutineScope.launch { collapseProgress.snapTo(0f) }
         }
     }
     val minimizePlayer: () -> Unit = {
-        if (activePlayer != null) {
-            isMiniPlayerVisible = true
-        } else {
-            selectedVideo = null
-            activePlaybackVideo = null
-        }
-        navController.popBackStack()
+        isPlayerExpanded = false
     }
     val expandMiniPlayer: () -> Unit = {
-        activePlaybackVideo?.let { video ->
-            selectedVideo = video
-            isMiniPlayerVisible = false
-            navController.navigate(HollowTubeDestination.Player.route) {
-                launchSingleTop = true
-            }
-        }
+        isPlayerExpanded = true
     }
     val closeMiniPlayer: () -> Unit = {
-        isMiniPlayerVisible = false
+        isPlayerExpanded = false
         selectedVideo = null
         activePlaybackVideo = null
         activePlayer?.release()
@@ -209,7 +223,13 @@ fun HollowTubeApp(
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            HollowTubeNavHost(
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .hazeSource(hazeState),
+            ) {
+                HollowTubeNavHost(
                 navController = navController,
                 contentPadding = screenContentPadding,
                 playerContentPadding = PaddingValues(
@@ -222,8 +242,6 @@ fun HollowTubeApp(
                 homeFeedState = homeFeedState,
                 libraryState = libraryState,
                 playlistState = playlistState,
-                selectedVideo = selectedVideo,
-                activePlayer = activePlayer,
                 isHomeFeedRefreshing = isHomeFeedRefreshing,
                 onRefreshHomeFeed = { loadHomeFeed(true) },
                 onRefreshLibrary = loadLibrary,
@@ -246,17 +264,7 @@ fun HollowTubeApp(
                         }
                     }
                 },
-                onPlayerReady = { video, player ->
-                    if (selectedVideo?.id == video.id) {
-                        if (activePlayer !== player) {
-                            activePlayer?.release()
-                            activePlayer = player
-                        }
-                        activePlaybackVideo = video
-                    }
-                },
                 onVideoClick = openVideo,
-                onPlayerBackClick = minimizePlayer,
                 onOpenLoginClick = {
                     navController.navigate(HollowTubeDestination.Login.route)
                 },
@@ -291,9 +299,12 @@ fun HollowTubeApp(
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
-            )
+                )
+            }
 
-            if (showChrome) {
+            val chromeAlpha = if (selectedVideo == null) 1f else collapseProgress.value.coerceIn(0f, 1f)
+
+            if (showTopChrome && chromeAlpha > 0.01f) {
                 FloatingTopBar(
                     title = stringResource(currentDestination.titleRes),
                     isNotificationsActive = currentDestination == HollowTubeDestination.Notifications,
@@ -304,38 +315,71 @@ fun HollowTubeApp(
                     onNotificationsClick = { navigateSingleTop(HollowTubeDestination.Notifications) },
                     onSearchClick = { navigateSingleTop(HollowTubeDestination.Search) },
                     onProfileClick = { navigateSingleTop(HollowTubeDestination.Profile) },
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
-
-                FloatingBottomBar(
-                    currentDestination = currentDestination,
-                    onTabSelected = { tab -> navigateSingleTop(tab.destination) },
-                    onUploadClick = { navigateSingleTop(HollowTubeDestination.Upload) },
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .graphicsLayer { alpha = chromeAlpha },
                 )
             }
 
-            if (
-                isMiniPlayerVisible &&
-                currentDestination != HollowTubeDestination.Player &&
-                currentDestination != HollowTubeDestination.Login
-            ) {
-                val video = activePlaybackVideo
-                val player = activePlayer
-                if (video != null && player != null) {
-                    InAppMiniPlayer(
-                        video = video,
-                        player = player,
-                        onExpand = expandMiniPlayer,
-                        onClose = closeMiniPlayer,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(
-                                end = 16.dp,
-                                bottom = navBarBottomPadding + FloatingBottomBarTotalHeight + 12.dp,
-                            ),
-                    )
-                }
+            if (showChrome && chromeAlpha > 0.01f) {
+                FloatingBottomBar(
+                    currentDestination = currentDestination,
+                    hazeState = hazeState,
+                    onTabSelected = { tab -> navigateSingleTop(tab.destination) },
+                    onUploadClick = { navigateSingleTop(HollowTubeDestination.Upload) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .graphicsLayer { alpha = chromeAlpha },
+                )
+            }
+
+            val video = selectedVideo
+            if (video != null && currentDestination != HollowTubeDestination.Login) {
+                val relatedVideos = (homeFeedState as? HomeFeedState.Success)
+                    ?.videos
+                    .orEmpty()
+                    .filterNot { it.id == video.id }
+                YouTubePlayerOverlay(
+                    video = video,
+                    relatedVideos = relatedVideos,
+                    isExpanded = isPlayerExpanded,
+                    isInPipMode = isInPipMode,
+                    collapseProgress = collapseProgress.value,
+                    statusBarTopPadding = statusBarTopPadding,
+                    miniPlayerBottomOffset = navBarBottomPadding + FloatingBottomBarTotalHeight + 12.dp,
+                    activePlayer = activePlayer,
+                    onVideoClick = openVideo,
+                    onCollapse = minimizePlayer,
+                    onExpand = expandMiniPlayer,
+                    onClose = closeMiniPlayer,
+                    onDragProgressChanged = { progress ->
+                        coroutineScope.launch { collapseProgress.snapTo(progress) }
+                    },
+                    onDragFinished = { velocityY ->
+                        if (collapseProgress.value > 0.25f || velocityY > 1_200f) {
+                            isPlayerExpanded = false
+                        } else {
+                            coroutineScope.launch {
+                                collapseProgress.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.88f,
+                                        stiffness = 360f,
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                    onPlayerReady = { readyVideo, player ->
+                        if (selectedVideo?.id == readyVideo.id) {
+                            if (activePlayer !== player) {
+                                activePlayer?.release()
+                                activePlayer = player
+                            }
+                            activePlaybackVideo = readyVideo
+                        }
+                    },
+                )
             }
         }
     }

@@ -16,6 +16,66 @@ data class VideoItem(
 data class VideoPlaybackStreams(
     val videoUrl: String,
     val audioUrl: String,
+    val qualities: List<VideoQualityTrack> = emptyList(),
+    val audioTracks: List<AudioTrackOption> = emptyList(),
+    val captionTracks: List<CaptionTrackOption> = emptyList(),
+    val title: String? = null,
+    val author: String? = null,
+    val description: String? = null,
+    val viewCount: String? = null,
+    val publishDate: String? = null,
+)
+
+data class VideoMetadata(
+    val title: String? = null,
+    val author: String? = null,
+    val viewCount: String? = null,
+    val likeCount: String? = null,
+    val commentCount: String? = null,
+    val savedCount: String? = null,
+)
+
+data class VideoComment(
+    val author: String,
+    val text: String,
+    val publishedTime: String? = null,
+    val likeCount: String? = null,
+    val avatarUrl: String? = null,
+)
+
+data class VideoEngagement(
+    val likeCount: String? = null,
+    val commentCount: String? = null,
+    val savedCount: String? = null,
+    val commentsDisabled: Boolean = false,
+    val commentsContinuationToken: String? = null,
+    val comments: List<VideoComment> = emptyList(),
+)
+
+data class ShortsPage(
+    val videos: List<VideoItem>,
+    val continuationToken: String? = null,
+    val sequenceParams: String? = null,
+)
+
+data class VideoQualityTrack(
+    val height: Int,
+    val label: String,
+    val url: String,
+)
+
+data class AudioTrackOption(
+    val id: String,
+    val label: String,
+    val languageCode: String,
+    val url: String,
+)
+
+data class CaptionTrackOption(
+    val id: String,
+    val label: String,
+    val languageCode: String,
+    val url: String,
 )
 
 data class LibraryPlaylist(
@@ -55,4 +115,21 @@ sealed interface HomeFeedState {
         val isPersonalized: Boolean,
     ) : HomeFeedState
     data class Error(val message: String) : HomeFeedState
+}
+
+fun formatCompactCount(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    val numeric = raw.toLongOrNull() ?: return raw
+    return when {
+        numeric >= 1_000_000_000L -> "${"%.1f".format(numeric / 1_000_000_000.0).replace(".0", "").replace('.', ',')} млрд"
+        numeric >= 1_000_000L -> "${"%.1f".format(numeric / 1_000_000.0).replace(".0", "").replace('.', ',')} млн"
+        numeric >= 1_000L -> "${numeric / 1_000L} тис."
+        else -> numeric.toString()
+    }
+}
+
+fun formatExactCount(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    val numeric = raw.toLongOrNull() ?: return raw
+    return "%,d".format(numeric).replace(',', ' ')
 }

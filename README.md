@@ -1,43 +1,38 @@
 # HollowTube
 
-Кастомний клієнт YouTube для Android, побудований на **Jetpack Compose** та дизайн-системі **Material Design 3 Expressive**.
+Кастомний клієнт YouTube для Android на **Jetpack Compose** і **Material 3 Expressive**.
 
-## Основні особливості (поточний етап)
+## Можливості
 
-- **Material 3 Expressive тема** (`MaterialExpressiveTheme` + `MotionScheme.expressive()`) з темною та світлою палітрами та підтримкою опціональних динамічних кольорів (Android 12+).
-- **Edge-to-Edge інтерфейс**: контент прокручується під плаваючими панелями навігації.
-- **Плаваюча верхня панель (`FloatingTopBar`)**:
-  - Пілюля із заголовком поточного екрану (напр. *Головна*).
-  - Окремі круглі кнопки: **Сповіщення**, **Пошук**, **Профіль**.
-- **Плаваюча нижня панель (`FloatingBottomBar`)**:
-  - Основна пілюля з вкладками: **Головна**, **Shorts**, **Бібліотека** (активна вкладка розгортається з іконкою та підписом з експресивною spring-анімацією).
-  - Окрема кругла кнопка: **Завантажити відео** (`+`).
-- **Навігація** на базі `androidx.navigation:navigation-compose` з каркасними екранами для всіх основних розділів.
+- Головна стрічка рекомендацій, Shorts, пошук із фільтрами та історією запитів, бібліотека й сторінки каналів на базі YouTube InnerTube.
+- Вхід через Google у WebView, перемикання YouTube-профілів і персоналізовані запити після входу.
+- Відеоплеєр на Media3/ExoPlayer із керуванням відтворенням, аудіо- та відеодоріжками, субтитрами, розділами, коментарями, реакціями й режимом «картинка в картинці».
+- Плаваючі панелі навігації з edge-to-edge інтерфейсом, теми системи/світла/темна та динамічні кольори на Android 12+.
+- Екран сповіщень і завантаження наразі є заглушками.
 
 ## Вимоги
 
-- Android Studio (актуальна версія з підтримкою AGP 9.5+)
-- JDK 11+
-- `minSdk`: 26 (Android 8.0)
-- `compileSdk` / `targetSdk`: 37
+- Android Studio з Android Gradle Plugin `9.5.3`
+- JDK 17 або новіший
+- Android SDK 37 (`compileSdk` і `targetSdk`)
+- Android 8.0 або новіший (`minSdk` 26)
 
-## Стек технологій
+## Технології
 
-- Kotlin `2.2.10`
-- Jetpack Compose (BOM `2026.02.01`)
-- Material 3 Expressive (`androidx.compose.material3:material3:1.5.0`)
-- Material Icons Extended (`1.7.8`)
-- Navigation Compose (`2.10.2`)
+- Kotlin `2.2.10`, Gradle `9.6.0`
+- Jetpack Compose (BOM `2026.02.01`) і Material 3 `1.5.0`
+- Navigation Compose `2.10.2`
+- AndroidX Media3 `1.6.1`, Coil `2.7.0`, Haze `1.7.1`
 
-## Запуск проєкту
+## Збірка
 
-1. Відкрийте папку проєкту в Android Studio.
-2. Дочекайтесь завершення Gradle Sync.
-3. Запустіть конфігурацію `app` на емуляторі або фізичному пристрої:
-   ```bash
-   ./gradlew :app:assembleDebug
-   ```
+Відкрийте проєкт в Android Studio та дочекайтеся завершення Gradle Sync або виконайте:
+
+```bash
+./gradlew :app:assembleDebug
+```
 
 ## Документація
 
 - [Архітектура та дизайн-система](docs/ARCHITECTURE.md)
+- [Авторизація YouTube](docs/AUTH_METROLIST.md)

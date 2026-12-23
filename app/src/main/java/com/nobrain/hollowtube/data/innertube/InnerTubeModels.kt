@@ -48,6 +48,8 @@ data class VideoPlaybackStreams(
     val viewCount: String? = null,
     val publishDate: String? = null,
     val durationSeconds: Long? = null,
+    val playbackUserAgent: String = "",
+    val isMuxedProgressive: Boolean = false,
 )
 
 data class VideoChapter(

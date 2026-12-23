@@ -60,7 +60,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val FloatingTopBarTotalHeight = 58.dp
-private val FloatingBottomBarTotalHeight = 68.dp
+private val FloatingBottomBarTotalHeight = 76.dp
 
 /**
  * Кореневий Composable додатку HollowTube.

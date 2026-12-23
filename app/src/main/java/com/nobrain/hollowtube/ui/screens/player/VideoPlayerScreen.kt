@@ -11,6 +11,8 @@ import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.widget.Toast
 import android.view.LayoutInflater
@@ -165,6 +167,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.PlayerView
 import coil.ImageLoader
@@ -2026,6 +2030,7 @@ private fun YouTubePlayerSurface(
     var selectedCaptionUrl by remember(video.id) { mutableStateOf<String?>(null) }
     var playerInstanceKey by remember(video.id) { mutableIntStateOf(0) }
     var pendingResumePositionMs by remember(video.id) { mutableStateOf(0L) }
+    var useProgressiveFallback by remember(video.id) { mutableStateOf(false) }
     val context = LocalContext.current
     val playerHazeState = rememberHazeState()
     val collapseRangePx = with(LocalDensity.current) { 320.dp.toPx() }
@@ -2041,7 +2046,7 @@ private fun YouTubePlayerSurface(
         }?.title
     }
 
-    LaunchedEffect(video.id, retry, playerInstanceKey, activePlayer) {
+    LaunchedEffect(video.id, retry, playerInstanceKey, activePlayer, useProgressiveFallback) {
         if (activePlayer != null && playerInstanceKey == 0) {
             isLoading = false
             loadError = null
@@ -2050,16 +2055,32 @@ private fun YouTubePlayerSurface(
             isLoading = true
             loadError = null
             val result = withContext(Dispatchers.IO) {
-                InnerTubeClient.fetchVideoPlaybackStreams(video.id)
+                if (useProgressiveFallback) {
+                    Log.i("VideoPlayerScreen", "Requesting tokenless progressive fallback")
+                    InnerTubeClient.fetchVideoPlaybackStreams(
+                        videoId = video.id,
+                        forceIosProducerClient = true,
+                    )
+                } else {
+                    InnerTubeClient.fetchVideoPlaybackStreams(video.id)
+                }
             }
             result.fold(
                 onSuccess = {
                     streams = it
                     selectedAudioUrl = it.audioUrl
                     selectedQualityUrl = it.videoUrl
+                    if (it.isMuxedProgressive) {
+                        Log.i("VideoPlayerScreen", "Using tokenless progressive fallback after HTTP 403")
+                    }
                     onStreamsLoaded(it)
                 },
-                onFailure = { loadError = it.message ?: "Unknown error" },
+                onFailure = {
+                    loadError = it.message ?: "Unknown error"
+                    if (useProgressiveFallback) {
+                        Log.e("VideoPlayerScreen", "Tokenless progressive fallback request failed", it)
+                    }
+                },
             )
             isLoading = false
         }
@@ -2080,6 +2101,23 @@ private fun YouTubePlayerSurface(
             createVideoPlayer(
                 context = context,
                 streams = it,
+                videoId = video.id,
+                onHttp403 = {
+                    Handler(Looper.getMainLooper()).post {
+                        if (!useProgressiveFallback) {
+                            Log.w(
+                                "VideoPlayerScreen",
+                                "Adaptive stream returned HTTP 403; retrying with progressive playback",
+                            )
+                            useProgressiveFallback = true
+                            pendingResumePositionMs =
+                                (currentPosition * 1_000).toLong().coerceAtLeast(0L)
+                            streams = null
+                            playerInstanceKey++
+                            playerError = null
+                        }
+                    }
+                },
                 videoUrl = selectedQualityUrl ?: it.videoUrl,
                 audioUrl = selectedAudioUrl ?: it.audioUrl,
                 captionUrl = selectedCaptionUrl,
@@ -2094,6 +2132,23 @@ private fun YouTubePlayerSurface(
         } else {
             val listener = object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
+                    Log.e("VideoPlayerScreen", "Playback error", error)
+                    if (streams?.isMuxedProgressive == true) {
+                        playerError = error.message ?: "Progressive playback failed"
+                        return
+                    }
+                    if (!useProgressiveFallback && error.hasHttpStatus(403)) {
+                        Log.w(
+                            "VideoPlayerScreen",
+                            "Adaptive stream returned HTTP 403; retrying with progressive playback",
+                        )
+                        useProgressiveFallback = true
+                        pendingResumePositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
+                        streams = null
+                        playerInstanceKey++
+                        playerError = null
+                        return
+                    }
                     if (autoRecoveryCount < 2) {
                         autoRecoveryCount++
                         playerError = null
@@ -2905,19 +2960,62 @@ private fun YouTubePlayerSurface(
 internal fun createVideoPlayer(
     context: android.content.Context,
     streams: VideoPlaybackStreams,
+    videoId: String? = null,
+    onHttp403: () -> Unit = {},
     videoUrl: String = streams.videoUrl,
     audioUrl: String = streams.audioUrl,
     captionUrl: String? = null,
     startPositionMs: Long = 0L,
 ): ExoPlayer {
+    val selectedVideoHeight = streams.qualities.firstOrNull { it.url == videoUrl }?.height
+    val selectedAudioTrack = streams.audioTracks.firstOrNull { it.url == audioUrl }
     val videoSource = ProgressiveMediaSource.Factory(
-        FiniteRangeDataSource.Factory(VIDEO_RANGE_CHUNK_SIZE),
-    ).createMediaSource(MediaItem.fromUri(videoUrl))
-    val audioSource = ProgressiveMediaSource.Factory(
-        FiniteRangeDataSource.Factory(AUDIO_RANGE_CHUNK_SIZE),
-    ).createMediaSource(MediaItem.fromUri(audioUrl))
+        FiniteRangeDataSource.Factory(
+            chunkSize = VIDEO_RANGE_CHUNK_SIZE,
+            userAgent = streams.playbackUserAgent.ifBlank { YOUTUBE_VR_USER_AGENT },
+            onHttp403 = onHttp403,
+            refreshUrl = {
+                videoId?.let {
+                    refreshPlaybackStreamUrl(
+                        videoId = it,
+                        currentUrl = videoUrl,
+                        currentUserAgent = streams.playbackUserAgent,
+                        videoHeight = selectedVideoHeight,
+                        forceIosProducerClient = streams.isMuxedProgressive,
+                    )
+                }
+            },
+        ),
+    )
+        .setLoadErrorHandlingPolicy(playbackLoadErrorPolicy)
+        .createMediaSource(MediaItem.fromUri(videoUrl))
+    val audioSource = if (streams.isMuxedProgressive) {
+        null
+    } else {
+        ProgressiveMediaSource.Factory(
+            FiniteRangeDataSource.Factory(
+                chunkSize = AUDIO_RANGE_CHUNK_SIZE,
+                userAgent = streams.playbackUserAgent.ifBlank { YOUTUBE_VR_USER_AGENT },
+                onHttp403 = onHttp403,
+                refreshUrl = {
+                    videoId?.let {
+                        refreshPlaybackStreamUrl(
+                            videoId = it,
+                            currentUrl = audioUrl,
+                            currentUserAgent = streams.playbackUserAgent,
+                            isAudio = true,
+                            audioTrackId = selectedAudioTrack?.id,
+                            isOriginalAudio = selectedAudioTrack?.isOriginal,
+                        )
+                    }
+                },
+            ),
+        )
+            .setLoadErrorHandlingPolicy(playbackLoadErrorPolicy)
+            .createMediaSource(MediaItem.fromUri(audioUrl))
+    }
     val mediaSource = if (captionUrl.isNullOrBlank()) {
-        MergingMediaSource(videoSource, audioSource)
+        audioSource?.let { MergingMediaSource(videoSource, it) } ?: videoSource
     } else {
         val subtitleSource = ProgressiveMediaSource.Factory(
             androidx.media3.datasource.DefaultHttpDataSource.Factory()
@@ -2936,7 +3034,8 @@ internal fun createVideoPlayer(
                 )
                 .build(),
         )
-        MergingMediaSource(videoSource, audioSource, subtitleSource)
+        audioSource?.let { MergingMediaSource(videoSource, it, subtitleSource) }
+            ?: MergingMediaSource(videoSource, subtitleSource)
     }
     val renderersFactory = DefaultRenderersFactory(context).apply {
         if (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish") {
@@ -2968,6 +3067,73 @@ internal fun createVideoPlayer(
         }
 }
 
+private data class RefreshedPlaybackStream(
+    val url: String,
+    val userAgent: String,
+)
+
+private class HttpStatusIOException(
+    val statusCode: Int,
+    message: String,
+) : IOException(message)
+
+private fun Throwable.hasHttpStatus(statusCode: Int): Boolean {
+    var cause: Throwable? = this
+    while (cause != null) {
+        if (cause is HttpStatusIOException && cause.statusCode == statusCode) return true
+        cause = cause.cause
+    }
+    return false
+}
+
+private val playbackLoadErrorPolicy = object : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+        if (loadErrorInfo.exception.hasHttpStatus(HttpURLConnection.HTTP_FORBIDDEN)) {
+            C.TIME_UNSET
+        } else {
+            super.getRetryDelayMsFor(loadErrorInfo)
+        }
+}
+
+private fun refreshPlaybackStreamUrl(
+    videoId: String,
+    currentUrl: String,
+    currentUserAgent: String,
+    videoHeight: Int? = null,
+    isAudio: Boolean = false,
+    audioTrackId: String? = null,
+    isOriginalAudio: Boolean? = null,
+    forceIosProducerClient: Boolean = false,
+): RefreshedPlaybackStream? {
+    val refreshedStreams = InnerTubeClient.fetchVideoPlaybackStreams(
+        videoId = videoId,
+        forceAndroidClient = !forceIosProducerClient,
+        forceIosProducerClient = forceIosProducerClient,
+    ).getOrElse {
+        throw IOException("Failed to refresh YouTube playback stream", it)
+    }
+    val refreshedUrl = (
+        if (isAudio && audioTrackId != null) {
+            refreshedStreams.audioTracks.firstOrNull {
+                it.id == audioTrackId && it.isOriginal == isOriginalAudio
+            }?.url
+        } else if (isAudio) {
+            refreshedStreams.audioUrl
+        } else if (videoHeight != null) {
+            refreshedStreams.qualities.firstOrNull { it.height == videoHeight }?.url
+        } else {
+            refreshedStreams.videoUrl
+        }
+    ) ?: return null
+
+    val refreshedUserAgent = refreshedStreams.playbackUserAgent
+    return if (refreshedUrl != currentUrl || refreshedUserAgent != currentUserAgent) {
+        RefreshedPlaybackStream(refreshedUrl, refreshedUserAgent)
+    } else {
+        null
+    }
+}
+
 private fun formatTime(seconds: Float): String {
     val total = seconds.toInt().coerceAtLeast(0)
     val hours = total / 3600
@@ -2982,6 +3148,9 @@ private fun formatTime(seconds: Float): String {
 
 private class FiniteRangeDataSource(
     private val chunkSize: Long,
+    private var userAgent: String,
+    private val refreshUrl: (() -> RefreshedPlaybackStream?)?,
+    private val onHttp403: () -> Unit,
 ) : DataSource {
     private var connection: HttpURLConnection? = null
     private var inputStream: InputStream? = null
@@ -2990,6 +3159,8 @@ private class FiniteRangeDataSource(
     private var remainingBytes = 0L
     private var chunkRemaining = 0L
     private var resourceLength: Long? = null
+    private var fullResponseMayEndAtEof = false
+    private var urlRenewalsRemaining = MAX_URL_RENEWALS
 
     override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) = Unit
 
@@ -2997,6 +3168,7 @@ private class FiniteRangeDataSource(
         closeCurrentChunk()
         if (originalSpec?.uri != dataSpec.uri) {
             resourceLength = null
+            urlRenewalsRemaining = MAX_URL_RENEWALS
         }
         originalSpec = dataSpec
         position = dataSpec.position
@@ -3040,6 +3212,11 @@ private class FiniteRangeDataSource(
                 throw error
             }
             if (read < 0) {
+                if (fullResponseMayEndAtEof) {
+                    closeCurrentChunk()
+                    remainingBytes = 0L
+                    return C.RESULT_END_OF_INPUT
+                }
                 closeCurrentChunk()
                 if (consecutiveRetries < MAX_CHUNK_RETRIES) {
                     consecutiveRetries++
@@ -3075,7 +3252,7 @@ private class FiniteRangeDataSource(
     }
 
     private fun openNextChunk() {
-        val spec = checkNotNull(originalSpec)
+        var spec = checkNotNull(originalSpec)
         var requestedLength = minOf(chunkSize, remainingBytes)
         if (resourceLength != null) {
             val bytesToEnd = (resourceLength!! - position).coerceAtLeast(0L)
@@ -3101,10 +3278,7 @@ private class FiniteRangeDataSource(
                     readTimeout = 25_000
                     instanceFollowRedirects = true
                     setRequestProperty("Range", "bytes=$position-${position + requestedLength - 1}")
-                    setRequestProperty(
-                        "User-Agent",
-                        "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                    )
+                    setRequestProperty("User-Agent", userAgent)
                     setRequestProperty("Accept", "*/*")
                     setRequestProperty("Accept-Encoding", "identity")
                 }
@@ -3120,6 +3294,20 @@ private class FiniteRangeDataSource(
                         Thread.sleep(250L * attempt)
                         continue
                     }
+                    if (urlRenewalsRemaining > 0) {
+                        val refreshedStream = refreshUrl?.invoke()
+                            ?.takeIf { it.url != spec.uri.toString() || it.userAgent != userAgent }
+                        if (refreshedStream != null) {
+                            urlRenewalsRemaining--
+                            spec = spec.buildUpon().setUri(Uri.parse(refreshedStream.url)).build()
+                            originalSpec = spec
+                            userAgent = refreshedStream.userAgent
+                            requestedLength = minOf(chunkSize, remainingBytes)
+                            attempt = 0
+                            Log.w(TAG, "Refreshed YouTube stream URL after HTTP 403 at byte $position")
+                            continue
+                        }
+                    }
                 }
                 if (responseCode == 416) {
                     request.disconnect()
@@ -3129,11 +3317,20 @@ private class FiniteRangeDataSource(
                 }
                 if (responseCode == HttpURLConnection.HTTP_OK) {
                     val contentLength = request.getHeaderField("Content-Length")?.toLongOrNull()
-                    val returnedLength = contentLength ?: requestedLength
+                    val responseRange = resolveFullResponseRange(
+                        position = position,
+                        remainingBytes = remainingBytes,
+                        contentLength = contentLength,
+                        requestedLength = requestedLength,
+                    )
+                    val responseStream = request.inputStream
+                    skipFully(responseStream, responseRange.bytesToSkip)
                     connection = request
-                    inputStream = request.inputStream
-                    chunkRemaining = returnedLength
-                    if (position == 0L && contentLength != null) {
+                    inputStream = responseStream
+                    chunkRemaining = responseRange.bytesToRead
+                    fullResponseMayEndAtEof =
+                        contentLength == null && remainingBytes == Long.MAX_VALUE
+                    if (contentLength != null) {
                         resourceLength = contentLength
                     }
                     if (spec.length == C.LENGTH_UNSET.toLong() && resourceLength != null) {
@@ -3170,12 +3367,19 @@ private class FiniteRangeDataSource(
                     return
                 }
                 request.disconnect()
+                if (responseCode == HttpURLConnection.HTTP_FORBIDDEN) {
+                    Log.w(TAG, "YouTube media server denied byte range at $position")
+                    onHttp403()
+                }
                 if (responseCode in TRANSIENT_HTTP_CODES && attempt < MAX_CHUNK_RETRIES) {
                     attempt++
                     Thread.sleep(250L * attempt)
                     continue
                 }
-                throw IOException("YouTube media server returned HTTP $responseCode at byte $position")
+                throw HttpStatusIOException(
+                    responseCode,
+                    "YouTube media server returned HTTP $responseCode at byte $position",
+                )
             } catch (error: IOException) {
                 request?.disconnect()
                 if (error is java.io.InterruptedIOException || Thread.currentThread().isInterrupted) {
@@ -3205,18 +3409,24 @@ private class FiniteRangeDataSource(
         connection?.disconnect()
         connection = null
         chunkRemaining = 0L
+        fullResponseMayEndAtEof = false
     }
 
     class Factory(
         private val chunkSize: Long,
+        private val userAgent: String = YOUTUBE_VR_USER_AGENT,
+        private val refreshUrl: (() -> RefreshedPlaybackStream?)? = null,
+        private val onHttp403: () -> Unit = {},
     ) : DataSource.Factory {
-        override fun createDataSource(): DataSource = FiniteRangeDataSource(chunkSize)
+        override fun createDataSource(): DataSource =
+            FiniteRangeDataSource(chunkSize, userAgent, refreshUrl, onHttp403)
     }
 
     private companion object {
         val CONTENT_RANGE_REGEX = Regex("bytes (\\d+)-(\\d+)/(\\d+)")
         val TRANSIENT_HTTP_CODES = setOf(429, 500, 502, 503, 504)
         const val MAX_CHUNK_RETRIES = 3
+        const val MAX_URL_RENEWALS = 2
         const val TAG = "FiniteRangeDataSource"
     }
 }
@@ -3224,3 +3434,45 @@ private class FiniteRangeDataSource(
 private const val VIDEO_RANGE_CHUNK_SIZE = 2L * 1024L * 1024L
 private const val AUDIO_RANGE_CHUNK_SIZE = 512L * 1024L
 private const val MIN_RANGE_CHUNK_SIZE = 64L * 1024L
+private const val YOUTUBE_VR_USER_AGENT =
+    "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+
+internal data class FullResponseRange(
+    val bytesToSkip: Long,
+    val bytesToRead: Long,
+)
+
+internal fun resolveFullResponseRange(
+    position: Long,
+    remainingBytes: Long,
+    contentLength: Long?,
+    requestedLength: Long,
+): FullResponseRange {
+    val readableBytes = contentLength?.let { length ->
+        if (position > length) {
+            throw IOException("YouTube media resource ended before byte $position")
+        }
+        length - position
+    } ?: if (remainingBytes == Long.MAX_VALUE) Long.MAX_VALUE else requestedLength
+    return FullResponseRange(
+        bytesToSkip = position,
+        bytesToRead = minOf(readableBytes, remainingBytes),
+    )
+}
+
+internal fun skipFully(input: InputStream, bytesToSkip: Long) {
+    var remaining = bytesToSkip
+    val buffer = ByteArray(32 * 1024)
+    while (remaining > 0L) {
+        val skipped = input.skip(remaining)
+        if (skipped > 0L) {
+            remaining -= skipped
+            continue
+        }
+        val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+        if (read < 0) {
+            throw IOException("YouTube media response ended before byte $bytesToSkip")
+        }
+        remaining -= read
+    }
+}

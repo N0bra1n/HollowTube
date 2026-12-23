@@ -27,6 +27,9 @@ object InnerTubeClient {
     private const val ANDROID_CLIENT_VERSION = "20.14.43"
     private const val ANDROID_USER_AGENT =
         "com.google.android.youtube/20.14.43 (Linux; U; Android 15; en_US; Mobile; Build/AP3A.241005.015)"
+    private const val IOS_PRODUCER_CLIENT_VERSION = "0.10"
+    private const val IOS_PRODUCER_USER_AGENT =
+        "com.google.ios.youtubeproducer/0.10 (iPhone16,2; U; CPU iOS 18_6_2 like Mac OS X;)"
     private const val ANDROID_VR_CLIENT_VERSION = "1.60.19"
     private const val ANDROID_VR_USER_AGENT =
         "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
@@ -472,8 +475,30 @@ object InnerTubeClient {
         Log.e(TAG, "fetchChannelProfile failed for channelId=$channelId", it)
     }
 
-    private fun fetchPlayerResponse(videoId: String): JSONObject {
+    private fun fetchPlayerResponse(
+        videoId: String,
+        forceAndroidClient: Boolean = false,
+        forceIosProducerClient: Boolean = false,
+    ): JSONObject {
         require(videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) { "Invalid YouTube video ID" }
+        if (forceIosProducerClient) {
+            return requestPlayerResponse(
+                videoId = videoId,
+                context = buildIosProducerContext(),
+                clientNameHeader = "92",
+                clientVersion = IOS_PRODUCER_CLIENT_VERSION,
+                userAgent = IOS_PRODUCER_USER_AGENT,
+            )
+        }
+        if (forceAndroidClient) {
+            return requestPlayerResponse(
+                videoId = videoId,
+                context = buildAndroidContext(),
+                clientNameHeader = "3",
+                clientVersion = ANDROID_CLIENT_VERSION,
+                userAgent = ANDROID_USER_AGENT,
+            )
+        }
         val vrResult = runCatching {
             requestPlayerResponse(
                 videoId = videoId,
@@ -1033,8 +1058,15 @@ object InnerTubeClient {
 
     fun fetchVideoPlaybackStreams(
         videoId: String,
+        forceAndroidClient: Boolean = false,
+        forceIosProducerClient: Boolean = false,
     ): Result<VideoPlaybackStreams> = runCatching {
-        val response = fetchPlayerResponse(videoId)
+        val response = fetchPlayerResponse(videoId, forceAndroidClient, forceIosProducerClient)
+        val playbackUserAgent = when {
+            forceIosProducerClient -> IOS_PRODUCER_USER_AGENT
+            forceAndroidClient -> ANDROID_USER_AGENT
+            else -> ANDROID_VR_USER_AGENT
+        }
 
         val playability = response.optJSONObject("playabilityStatus")
         val status = playability?.optString("status")
@@ -1042,8 +1074,12 @@ object InnerTubeClient {
             playability?.optString("reason")?.takeIf(String::isNotBlank)
                 ?: "YouTube cannot play this video"
         }
-        val formats = response.optJSONObject("streamingData")
-            ?.optJSONArray("adaptiveFormats")
+        val streamingData = response.optJSONObject("streamingData")
+        val formats = (if (forceIosProducerClient) {
+            streamingData?.optJSONArray("formats")
+        } else {
+            streamingData?.optJSONArray("adaptiveFormats")
+        })
             ?: throw IllegalStateException("YouTube returned no playback formats")
         val entries = (0 until formats.length())
             .mapNotNull { formats.optJSONObject(it) }
@@ -1061,40 +1097,50 @@ object InnerTubeClient {
         val prioritizedVideoCandidates = qualityTracks.filter { it.height <= preferredHeight } +
             qualityTracks.filter { it.height > preferredHeight }
         val videoFormat = prioritizedVideoCandidates
-            .firstOrNull { isPlaybackStreamAvailable(it.url, "video", it.label) }
+            .firstOrNull { isPlaybackStreamAvailable(it.url, "video", it.label, playbackUserAgent) }
             ?: prioritizedVideoCandidates.firstOrNull()
         checkNotNull(videoFormat) { "YouTube returned no reachable compatible video stream" }
 
-        val audioTracks = entries
-            .filter { it.optString("mimeType").startsWith("audio/mp4") }
-            .map { format ->
-                val track = format.optJSONObject("audioTrack")
-                val languageCode = track?.optString("languageCode")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: format.optString("language").takeIf { it.isNotBlank() }
-                    ?: Locale.getDefault().language.lowercase(Locale.ROOT)
-                val label = track?.optString("displayName")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: localeTrackLabel(languageCode)
-                val trackType = extractAudioTrackType(format.optString("xtags"))
-                AudioTrackOption(
-                    id = track?.optString("id")?.takeIf { it.isNotBlank() }
-                        ?: "$languageCode:${trackType ?: "unknown"}",
-                    label = label,
-                    languageCode = languageCode,
-                    url = format.getString("url"),
-                    isOriginal = trackType == "original" ||
-                        label.contains("original", ignoreCase = true),
-                )
-            }
-            .distinctBy { "${it.id}:${it.isOriginal}" }
+        val audioTracks = if (forceIosProducerClient) {
+            emptyList()
+        } else {
+            entries
+                .filter { it.optString("mimeType").startsWith("audio/mp4") }
+                .map { format ->
+                    val track = format.optJSONObject("audioTrack")
+                    val languageCode = track?.optString("languageCode")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: format.optString("language").takeIf { it.isNotBlank() }
+                        ?: Locale.getDefault().language.lowercase(Locale.ROOT)
+                    val label = track?.optString("displayName")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: localeTrackLabel(languageCode)
+                    val trackType = extractAudioTrackType(format.optString("xtags"))
+                    AudioTrackOption(
+                        id = track?.optString("id")?.takeIf { it.isNotBlank() }
+                            ?: "$languageCode:${trackType ?: "unknown"}",
+                        label = label,
+                        languageCode = languageCode,
+                        url = format.getString("url"),
+                        isOriginal = trackType == "original" ||
+                            label.contains("original", ignoreCase = true),
+                    )
+                }
+                .distinctBy { "${it.id}:${it.isOriginal}" }
+        }
         val preferredAudio = selectInitialAudioTrack(audioTracks)
         val prioritizedAudioCandidates = listOfNotNull(preferredAudio) +
             audioTracks.filterNot { it == preferredAudio }
-        val audioFormat = prioritizedAudioCandidates
-            .firstOrNull { isPlaybackStreamAvailable(it.url, "audio", it.label) }
-            ?: preferredAudio
-        checkNotNull(audioFormat) { "YouTube returned no reachable compatible audio stream" }
+        val audioFormat = if (forceIosProducerClient) {
+            null
+        } else {
+            prioritizedAudioCandidates
+                .firstOrNull { isPlaybackStreamAvailable(it.url, "audio", it.label, playbackUserAgent) }
+                ?: preferredAudio
+        }
+        if (!forceIosProducerClient) {
+            checkNotNull(audioFormat) { "YouTube returned no reachable compatible audio stream" }
+        }
 
         val captionTracks = response
             .optJSONObject("captions")
@@ -1134,7 +1180,7 @@ object InnerTubeClient {
 
         VideoPlaybackStreams(
             videoUrl = videoFormat.url,
-            audioUrl = audioFormat.url,
+            audioUrl = audioFormat?.url ?: videoFormat.url,
             qualities = qualityTracks,
             audioTracks = audioTracks,
             captionTracks = captionTracks,
@@ -1144,6 +1190,8 @@ object InnerTubeClient {
             viewCount = viewCount,
             publishDate = publishDate,
             durationSeconds = durationSeconds,
+            playbackUserAgent = playbackUserAgent,
+            isMuxedProgressive = forceIosProducerClient,
         )
     }.onFailure {
         Log.e(TAG, "fetchVideoPlaybackStreams failed for videoId=$videoId", it)
@@ -1286,12 +1334,17 @@ object InnerTubeClient {
         }
     }
 
-    private fun isPlaybackStreamAvailable(url: String, type: String, label: String): Boolean {
+    private fun isPlaybackStreamAvailable(
+        url: String,
+        type: String,
+        label: String,
+        userAgent: String,
+    ): Boolean {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8_000
             readTimeout = 8_000
             setRequestProperty("Range", "bytes=0-65535")
-            setRequestProperty("User-Agent", ANDROID_VR_USER_AGENT)
+            setRequestProperty("User-Agent", userAgent)
             setRequestProperty("Accept", "*/*")
             setRequestProperty("Accept-Encoding", "identity")
         }
@@ -1377,6 +1430,21 @@ object InnerTubeClient {
             .put("androidSdkVersion", 35)
             .put("osName", "Android")
             .put("osVersion", "15")
+            .put("platform", "MOBILE")
+        return JSONObject().put("client", client)
+    }
+
+    private fun buildIosProducerContext(): JSONObject {
+        val client = JSONObject()
+            .put("clientName", "IOS_PRODUCER")
+            .put("clientVersion", IOS_PRODUCER_CLIENT_VERSION)
+            .put("hl", "uk")
+            .put("gl", "UA")
+            .put("deviceMake", "Apple")
+            .put("deviceModel", "iPhone16,2")
+            .put("userAgent", IOS_PRODUCER_USER_AGENT)
+            .put("osName", "iPhone")
+            .put("osVersion", "18.6.2.22G100")
             .put("platform", "MOBILE")
         return JSONObject().put("client", client)
     }

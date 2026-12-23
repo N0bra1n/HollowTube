@@ -49,8 +49,8 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 
-private val BottomBarHeight = 52.dp
-private val TabPillHeight = 42.dp
+private val BottomBarHeight = 60.dp
+private val TabPillHeight = 50.dp
 
 /**
  * Плаваюча нижня панель навігації HollowTube у стилі Material 3 Expressive:
@@ -113,12 +113,12 @@ fun FloatingBottomBar(
         ) {
             Row(
                 modifier = Modifier
-                    .padding(horizontal = 5.dp)
+                    .padding(horizontal = 6.dp)
                     .animateContentSize(
                         animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
                     ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 BottomNavTab.entries.forEach { tab ->
                     val isSelected = currentDestination == tab.destination
@@ -175,7 +175,7 @@ fun FloatingBottomBar(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = stringResource(R.string.action_upload),
                     tint = uploadIconColor,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(24.dp),
                 )
             }
         }
@@ -215,7 +215,7 @@ private fun FloatingNavTabItem(
             .clip(CircleShape)
             .background(containerColor)
             .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = if (isSelected) 16.dp else 14.dp),
+            .padding(horizontal = if (isSelected) 20.dp else 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -226,7 +226,7 @@ private fun FloatingNavTabItem(
                 imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
                 contentDescription = label,
                 tint = contentColor,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(24.dp),
             )
             AnimatedVisibility(
                 visible = isSelected,
@@ -239,7 +239,7 @@ private fun FloatingNavTabItem(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
                         color = contentColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

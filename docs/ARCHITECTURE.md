@@ -1,76 +1,78 @@
-# Архітектура HollowTube
+# HollowTube Architecture
 
-Опис актуальної структури Android-застосунку, його навігації, джерел даних і відтворення.
+**English** · [Українська](ARCHITECTURE.uk.md)
 
-## Структура проєкту
+Overview of the current Android application structure, navigation, data sources, and media playback.
+
+## Project Structure
 
 ```text
 app/src/main/java/com/nobrain/hollowtube/
-├── MainActivity.kt                  # Edge-to-edge, тема, PiP і коренева точка входу
-├── HollowTubeApp.kt                 # Стан застосунку, завантаження даних, lifecycle-оновлення, навігація та плеєр
+├── MainActivity.kt                  # Edge-to-edge, theme, PiP, and root entry point
+├── HollowTubeApp.kt                 # App state, data loading, lifecycle refresh, navigation, and player overlay
 ├── data/
 │   ├── auth/
-│   │   ├── AuthRepository.kt        # Стан сесії та YouTube-профілі
-│   │   └── AuthUser.kt              # Моделі користувача й сесії
+│   │   ├── AuthRepository.kt        # Session state and YouTube profiles
+│   │   └── AuthUser.kt              # User and session models
 │   ├── history/
-│   │   └── WatchHistoryRepository.kt # Локальна історія переглядів
+│   │   └── WatchHistoryRepository.kt # Local watch history
 │   ├── innertube/
-│   │   ├── InnerTubeClient.kt       # HTTP-запити, ротація visitorData, fallback клієнтів і розбір відповідей YouTube
-│   │   └── InnerTubeModels.kt       # Моделі стрічки, відео, аудіодоріжок, коментарів, бібліотеки та каналів
+│   │   ├── InnerTubeClient.kt       # HTTP requests, visitorData rotation, client fallback, and response parsing
+│   │   └── InnerTubeModels.kt       # Models for feed, video, audio tracks, comments, library, and channels
 │   └── settings/
-│       ├── AppSettingsRepository.kt # Збереження налаштувань
-│       └── AppThemeMode.kt          # Режими теми
+│       ├── AppSettingsRepository.kt # Persistent settings storage
+│       └── AppThemeMode.kt          # Theme mode enum
 └── ui/
-    ├── components/                  # Плаваючі панелі, YouTubeCommentsSheet та спільні компоненти
-    ├── navigation/                  # Маршрути та NavHost
-    ├── screens/                     # Екрани застосунку
-    └── theme/                       # Кольори, форми, типографіка та тема
+    ├── components/                  # Floating bars, YouTubeCommentsSheet, and shared components
+    ├── navigation/                  # Routes and NavHost
+    ├── screens/                     # Application screens
+    └── theme/                       # Colors, shapes, typography, and theme
 app/src/main/res/layout/
-├── video_player_surface.xml         # PlayerView (TextureView) для SDR і ambient-ефекту
-└── video_player_hdr_surface.xml     # PlayerView (SurfaceView) для коректного 10-бітного HDR-рендерингу
+├── video_player_surface.xml         # PlayerView (TextureView) for SDR and ambient glow sampling
+└── video_player_hdr_surface.xml     # PlayerView (SurfaceView) for 10-bit HDR rendering
 ```
 
-## Стан і завантаження даних
+## State & Data Loading
 
-`MainActivity` читає налаштування, вмикає edge-to-edge і передає стан теми та режиму «картинка в картинці» до `HollowTubeApp`. Кореневий Composable створює репозиторії, зберігає стан стрічки, бібліотеки, вибраного відео й активного ExoPlayer та передає дані екранам через `HollowTubeNavHost`.
+`MainActivity` reads user settings, enables edge-to-edge rendering, and passes theme and Picture-in-Picture state into `HollowTubeApp`. The root composable initializes repositories, holds feed/library/selected-video/active-`ExoPlayer` state, and supplies it to screens through `HollowTubeNavHost`.
 
-Головна стрічка оновлюється під час холодного запуску (з підвантаженням другої сторінки через `continuationToken`) і автоматично при поверненні застосунку з фону (`ON_STOP` → `ON_START`). ID останніх показаних рекомендацій зберігаються в `SharedPreferences` (`hollowtube_feed`), щоб при перезаходах нові відео зʼявлялися вище вже переглянутих.
+The home feed loads on cold start (including a second page via `continuationToken`) and refreshes automatically when returning from the background (`ON_STOP` → `ON_START`). Recently shown recommendation IDs are stored in `SharedPreferences` (`hollowtube_feed`) so fresh videos are prioritized above previously seen ones.
 
-Мережеві функції зібрані в `InnerTubeClient`: вони завантажують головну стрічку та наступні сторінки, Shorts, результати пошуку, бібліотеку й плейлисти, дані каналів, відеопотоки та коментарі з пагінацією (`fetchVideoCommentsPage`). Запити UI виконує на IO-диспетчері; стани завантаження, успіху й помилки описані моделями в `InnerTubeModels.kt`. InnerTube є внутрішнім API YouTube, тому його формат і доступність можуть змінюватися.
+Networking lives in `InnerTubeClient`, covering home feed pagination, Shorts, search (plus Google Suggest autocomplete), library and playlists, channel profiles, playback streams, SponsorBlock segments (`sponsor.ajay.app`), and paginated comments (`fetchVideoCommentsPage`). UI screens execute requests on `Dispatchers.IO`; loading, success, and error states are modeled in `InnerTubeModels.kt`. Because InnerTube is an undocumented internal API, its payloads and availability may change at any time.
 
-Для стабільного отримання потоків `InnerTubeClient` кешує та за потреби оновлює `visitorData` через `/youtubei/v1/visitor_id`, не змішуючи браузерні cookies із мобільними `/player`-запитами, і використовує ланцюжок клієнтів `ANDROID_VR` → `ANDROID_VR` (зі свіжим `visitorData`) → `IOS` (адаптивні потоки до 4K/HDR) → `IOS_PRODUCER` → `ANDROID`.
+For reliable playback, `InnerTubeClient` caches and rotates `visitorData` via `/youtubei/v1/visitor_id`, keeps mobile `/player` requests free of browser cookies, and follows the fallback chain: `ANDROID_VR` → `ANDROID_VR` (refreshed `visitorData`) → `IOS` (adaptive HD/4K/HDR) → `IOS_PRODUCER` → `ANDROID`.
 
-Авторизація та перемикання YouTube-профілів реалізовані в `AuthRepository` і `LoginScreen`; деталі потоку входу описані в [AUTH_METROLIST.md](AUTH_METROLIST.md). Налаштування теми й автоматичного пропуску рекламних сегментів та локальна історія переглядів зберігаються у `SharedPreferences`. Локальна історія містить до 100 останніх відео; для авторизованої сесії застосунок також надсилає YouTube позначку про перегляд.
+Authentication and profile switching live in `AuthRepository` and `LoginScreen`; see [AUTH_METROLIST.md](AUTH_METROLIST.md) for details. Theme preferences, SponsorBlock auto-skip, and local watch history (up to 100 items) are persisted in `SharedPreferences`. For signed-in sessions, playback watch tracking can also be reported to YouTube.
 
-## Екрани та навігація
+## Screens & Navigation
 
-`HollowTubeNavHost` визначає маршрути:
+`HollowTubeNavHost` defines routes for:
 
-- **Головна** — стрічка рекомендацій із пагінацією та добіркою Shorts. Автопревʼю відео в стрічці (`VideoFeedCard`) вимикається, поки плеєр відкритий або згорнутий у мініплеєр (`isFeedPreviewEnabled = selectedVideo == null`).
-- **Shorts** — вертикальна стрічка коротких відео з реакціями, перемоткою та split-screen режимом коментарів (відео плавно зменшується у верхню частину екрана поверх розмитого фону).
-- **Бібліотека** — історія, плейлисти та сторінка вмісту плейлиста.
-- **Пошук** — запити з фільтрами, підказками й локальною історією пошуку.
-- **Профіль**, **налаштування**, **вхід** і сторінки каналів.
-- **Сповіщення** та **завантаження** — поки що екрани-заглушки.
+- **Home** — Recommendations feed with pagination and an embedded Shorts grid. Feed autoplay previews (`VideoFeedCard`) are disabled whenever a video is open or minimized (`isFeedPreviewEnabled = selectedVideo == null`).
+- **Shorts** — Vertical short-video feed with reactions, progress scrubbing, and split-screen comments (the video smoothly shrinks into the top area over a blurred backdrop).
+- **Library** — Watch history, playlists, and playlist detail view.
+- **Search** — Queries with filters, suggestions, and local history.
+- **Profile**, **Settings**, **Login**, and **Channel Profile** screens.
+- **Notifications** and **Upload** — Currently placeholders.
 
-Плаваюча верхня панель відкриває сповіщення, пошук і профіль. Нижня панель перемикає головну, Shorts і бібліотеку та відкриває завантаження. Основна нижня пілюля має висоту 60 dp; активна вкладка — 50 dp із збільшеним внутрішнім горизонтальним відступом і проміжком між іконкою та текстом. Окрема кругла кнопка завантаження зберігає висоту контейнера навігації й вирівнюється з ним по центру. Навігація між верхньорівневими вкладками зберігає їхній стан і не додає повторний маршрут у стек.
+The floating top bar provides access to notifications, search, and profile. The floating bottom bar switches between Home, Shorts, and Library, plus a separate circular Upload button aligned to the container height. Top-level tab navigation saves and restores state with `launchSingleTop`.
 
-Відеоплеєр є накладкою кореневого `HollowTubeApp`, а не окремим маршрутом `NavHost`: він розгортається поверх поточного екрана або згортається в мініплеєр. Так відтворення може тривати під час навігації між розділами.
+The video player is rendered as an overlay inside `HollowTubeApp` rather than a `NavHost` route so playback continues uninterrupted while navigating between sections.
 
-## Відтворення відео та аудіо
+## Video & Audio Playback
 
-`VideoPlayerScreen` використовує AndroidX Media3/ExoPlayer (`setEnableDecoderFallback(true)`), `MediaSession` і `LoudnessEnhancer` (компенсація тихих доріжок за `loudnessDb`, `AudioAttributes` із типом `AUDIO_CONTENT_TYPE_MUSIC`).
+`VideoPlayerScreen` uses AndroidX Media3/ExoPlayer (`setEnableDecoderFallback(true)`), `MediaSession`, and `LoudnessEnhancer` (loudness normalization from `loudnessDb` with `AUDIO_CONTENT_TYPE_MUSIC`).
 
-- **Аудіо:** приймаються `audio/webm` (Opus) та `audio/mp4` (AAC). Функція `selectBestAudioTracks` віддає перевагу стерео-потокам (`audioChannels <= 2`) без DRC з найвищим бітрейтом.
-- **Відео та кодеки:** приймаються `video/mp4` і `video/webm` з ранжуванням кодеків (`vp9`/`vp09`, `avc1`, `av01`, `vp8`). Початковий вибір якості орієнтується на `1080p`.
-- **HDR:** формати `SMPTEST2084`, `ARIB_STD_B67`, `vp09.02` і `vp09.03` позначаються окремо (`...p HDR`). За підтримки HDR-дисплея (`isDisplayHdrSupported`) HDR-потік обирається автоматично й відображається через `video_player_hdr_surface.xml` (`SurfaceView`); на SDR-дисплеях HDR-варіанти приховуються.
-- **Вертикальні відео:** у повноекранному режимі відео з `aspectRatio in 0.01f..0.95f` утримують портретну орієнтацію (`SCREEN_ORIENTATION_SENSOR_PORTRAIT`), а бічна панель розділів показується лише в альбомному режимі.
-- **Оновлення URL при перемотці:** `refreshPlaybackStreamUrl` оновлює посилання через основний `ANDROID_VR`-ланцюжок, а при HTTP 403 спочатку пробується оновлення й адаптивний `IOS`-клієнт перед переходом на `IOS_PRODUCER`.
-- **Коментарі:** спільний компонент `YouTubeCommentsSheet` відображає закріплені коментарі, бейдж і серце автора каналу, лічильники лайків, лінії гілок із підвантаженням відповідей і автоматично довантажує наступні сторінки при прокрутці.
+- **Audio:** Accepts both `audio/webm` (Opus) and `audio/mp4` (AAC). `selectBestAudioTracks` prefers stereo streams (`audioChannels <= 2`), non-DRC tracks, and the highest bitrate.
+- **Video & Codecs:** Accepts `video/mp4` and `video/webm`, ranking codecs (`vp9`/`vp09`, `avc1`, `av01`, `vp8`). Default selection targets `1080p`.
+- **HDR:** Detects `SMPTEST2084`, `ARIB_STD_B67`, `vp09.02`, and `vp09.03` streams as distinct `...p HDR` quality options. On HDR displays (`isDisplayHdrSupported`), HDR is chosen automatically and rendered using `video_player_hdr_surface.xml` (`SurfaceView`); on SDR displays, HDR entries are hidden.
+- **Vertical Fullscreen:** Videos with `aspectRatio in 0.01f..0.95f` lock fullscreen orientation to `SCREEN_ORIENTATION_SENSOR_PORTRAIT`; the fullscreen side sections panel only appears in landscape.
+- **Seek / HTTP 403 Refresh:** `refreshPlaybackStreamUrl` refreshes stream URLs via the primary `ANDROID_VR` chain, trying an adaptive `IOS` fallback before falling back to `IOS_PRODUCER`.
+- **Comments:** Shared `YouTubeCommentsSheet` supports pinned badges, creator highlights, creator hearts, like counts, expandable reply threads, and infinite scroll pagination.
 
-## Дизайн-система та системні відступи
+## Design System & Insets
 
-- `HollowTubeTheme` використовує `MaterialExpressiveTheme` і `MotionScheme.expressive()`, анімаційні форми й типографіку застосунку.
-- Доступні системна, світла й темна теми. На Android 12+ використовуються динамічні кольори системи.
-- Плаваючі панелі використовують Haze для ефекту матового скла та розміщуються поверх вмісту.
-- Висота системних статус-бара й навігаційного бара враховується у відступах екранів, щоб контент прокручувався за панелями та не перекривався ними.
+- `HollowTubeTheme` uses `MaterialExpressiveTheme` and `MotionScheme.expressive()` with custom shapes and typography.
+- Supports System, Light, and Dark themes, plus Android 12+ dynamic color.
+- Floating bars apply `Haze` frosted-glass effects over scrolling content.
+- System status bar and navigation bar insets are applied to content padding so scrollable content flows cleanly behind the floating chrome.

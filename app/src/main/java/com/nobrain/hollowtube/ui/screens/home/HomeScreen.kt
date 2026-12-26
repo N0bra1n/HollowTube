@@ -84,6 +84,7 @@ fun HomeScreen(
     contentPadding: PaddingValues,
     feedState: HomeFeedState,
     isRefreshing: Boolean,
+    isPreviewEnabled: Boolean = true,
     scrollToTopTrigger: Int = 0,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit = {},
@@ -265,6 +266,7 @@ fun HomeScreen(
                                 is HomeFeedRow.Video -> VideoFeedCard(
                                     video = row.video,
                                     isCentered = centeredVideoId == row.video.id,
+                                    isPreviewEnabled = isPreviewEnabled,
                                     onClick = { onVideoClick(row.video) },
                                     onChannelClick = onChannelClick,
                                     modifier = Modifier.fillMaxWidth(),
@@ -299,6 +301,7 @@ fun HomeScreen(
 private fun VideoFeedCard(
     video: VideoItem,
     isCentered: Boolean,
+    isPreviewEnabled: Boolean,
     onClick: () -> Unit,
     onChannelClick: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -307,12 +310,12 @@ private fun VideoFeedCard(
     var suppressPreview by remember(video.id) { mutableStateOf(false) }
     var previewPlayer by remember(video.id) { mutableStateOf<ExoPlayer?>(null) }
 
-    LaunchedEffect(video.id, isCentered, suppressPreview) {
+    LaunchedEffect(video.id, isCentered, suppressPreview, isPreviewEnabled) {
         if (!isCentered) {
             suppressPreview = false
             return@LaunchedEffect
         }
-        if (suppressPreview || video.isMix) return@LaunchedEffect
+        if (!isPreviewEnabled || suppressPreview || video.isMix) return@LaunchedEffect
         delay(2_000)
         val streams = withContext(Dispatchers.IO) {
             InnerTubeClient.fetchVideoPlaybackStreams(video.id)

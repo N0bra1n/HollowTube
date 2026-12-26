@@ -50,6 +50,7 @@ data class VideoPlaybackStreams(
     val durationSeconds: Long? = null,
     val playbackUserAgent: String = "",
     val isMuxedProgressive: Boolean = false,
+    val loudnessDb: Double? = null,
 )
 
 data class VideoChapter(
@@ -79,6 +80,18 @@ data class VideoComment(
     val publishedTime: String? = null,
     val likeCount: String? = null,
     val avatarUrl: String? = null,
+    val isPinned: Boolean = false,
+    val pinnedText: String? = null,
+    val isCreator: Boolean = false,
+    val isHearted: Boolean = false,
+    val creatorAvatarUrl: String? = null,
+    val replyCountText: String? = null,
+    val repliesContinuationToken: String? = null,
+)
+
+data class CommentsPage(
+    val comments: List<VideoComment> = emptyList(),
+    val continuationToken: String? = null,
 )
 
 data class VideoEngagement(
@@ -104,6 +117,7 @@ data class VideoQualityTrack(
     val height: Int,
     val label: String,
     val url: String,
+    val isHdr: Boolean = false,
 )
 
 data class AudioTrackOption(
@@ -112,7 +126,19 @@ data class AudioTrackOption(
     val languageCode: String,
     val url: String,
     val isOriginal: Boolean = false,
+    val bitrate: Int = 0,
+    val isStereo: Boolean = true,
+    val isDrc: Boolean = false,
 )
+
+internal fun selectBestAudioTracks(candidates: List<AudioTrackOption>): List<AudioTrackOption> =
+    candidates
+        .sortedWith(
+            compareByDescending<AudioTrackOption> { it.isStereo }
+                .thenByDescending { !it.isDrc }
+                .thenByDescending { it.bitrate },
+        )
+        .distinctBy { "${it.id}:${it.isOriginal}" }
 
 internal fun selectInitialAudioTrack(tracks: List<AudioTrackOption>): AudioTrackOption? =
     tracks.firstOrNull(AudioTrackOption::isOriginal) ?: tracks.firstOrNull()

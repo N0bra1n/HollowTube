@@ -25,10 +25,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import android.content.Context
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -149,10 +153,16 @@ fun HollowTubeApp(
         onDispose { activePlayer?.release() }
     }
 
+    val feedPrefs = remember(context) {
+        context.getSharedPreferences("hollowtube_feed", Context.MODE_PRIVATE)
+    }
+
     val loadHomeFeed: (Boolean) -> Unit = { pullToRefresh ->
         val requestId = ++homeFeedRequestId
         val previousSuccess = homeFeedState as? HomeFeedState.Success
-        val previousIds = previousSuccess?.videos?.map { it.id }?.toSet().orEmpty()
+        val sessionPreviousIds = previousSuccess?.videos?.map { it.id }?.toSet().orEmpty()
+        val persistedPreviousIds = feedPrefs.getStringSet("last_home_ids", emptySet()).orEmpty()
+        val previousIds = sessionPreviousIds + persistedPreviousIds
         coroutineScope.launch {
             if (pullToRefresh) {
                 isHomeFeedRefreshing = true
@@ -163,19 +173,18 @@ fun HollowTubeApp(
             val result = withContext(Dispatchers.IO) {
                 val page1Result = InnerTubeClient.fetchHomeFeedPage(currentSession)
                 page1Result.map { page1 ->
-                    val page2 = if (pullToRefresh && page1.continuationToken != null) {
+                    val page2 = if (page1.continuationToken != null) {
                         InnerTubeClient.fetchHomeFeedPage(currentSession, page1.continuationToken).getOrNull()
                     } else {
                         null
                     }
                     val combinedVideos = (page1.videos + page2?.videos.orEmpty()).distinctBy { it.id }
-                    val finalVideos = if (pullToRefresh) {
-                        val fresh = combinedVideos.filterNot { it.id in previousIds }.shuffled()
-                        val seen = combinedVideos.filter { it.id in previousIds }.shuffled()
-                        fresh + seen
-                    } else {
-                        combinedVideos
-                    }
+                    val fresh = combinedVideos.filterNot { it.id in previousIds }.shuffled()
+                    val seen = combinedVideos.filter { it.id in previousIds }.shuffled()
+                    val finalVideos = fresh + seen
+                    feedPrefs.edit()
+                        .putStringSet("last_home_ids", finalVideos.take(40).map { it.id }.toSet())
+                        .apply()
                     val homeShorts = (page1.shorts + page2?.shorts.orEmpty()).distinctBy { it.id }
                     val extraShorts = if (homeShorts.size < 8) {
                         InnerTubeClient.fetchShortsPage(currentSession).getOrNull()?.videos.orEmpty()
@@ -274,6 +283,29 @@ fun HollowTubeApp(
         loadLibrary()
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var wasStopped by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> wasStopped = true
+                Lifecycle.Event.ON_START -> {
+                    if (wasStopped) {
+                        wasStopped = false
+                        if (homeFeedState is HomeFeedState.Success && !isHomeFeedRefreshing) {
+                            loadHomeFeed(true)
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = HollowTubeDestination.fromRoute(backStackEntry?.destination?.route)
@@ -361,6 +393,7 @@ fun HollowTubeApp(
                 libraryState = libraryState,
                 playlistState = playlistState,
                 isHomeFeedRefreshing = isHomeFeedRefreshing,
+                isFeedPreviewEnabled = selectedVideo == null,
                 homeScrollToTopTrigger = homeScrollToTopTrigger,
                 onRefreshHomeFeed = { loadHomeFeed(true) },
                 onLoadMoreHomeFeed = loadMoreHomeFeed,

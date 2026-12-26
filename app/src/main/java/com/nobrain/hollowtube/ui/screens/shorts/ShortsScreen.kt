@@ -57,6 +57,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.draw.blur
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,9 +94,11 @@ import coil.compose.AsyncImage
 import com.nobrain.hollowtube.R
 import com.nobrain.hollowtube.data.auth.YouTubeSession
 import com.nobrain.hollowtube.data.innertube.InnerTubeClient
+import com.nobrain.hollowtube.data.innertube.VideoComment
 import com.nobrain.hollowtube.data.innertube.VideoItem
 import com.nobrain.hollowtube.data.innertube.VideoMetadata
 import com.nobrain.hollowtube.data.innertube.formatCompactCount
+import com.nobrain.hollowtube.ui.components.YouTubeCommentsSheet
 import com.nobrain.hollowtube.ui.screens.player.createVideoPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -114,8 +124,9 @@ fun ShortsScreen(
     val inFlightMetadataIds = remember { mutableSetOf<String>() }
     val prefetchScope = rememberCoroutineScope()
     var isHoldingAnyShort by remember { mutableStateOf(false) }
+    var isCommentsOpen by remember { mutableStateOf(false) }
     val topChromeAlpha by animateFloatAsState(
-        targetValue = if (isHoldingAnyShort) 0f else 1f,
+        targetValue = if (isHoldingAnyShort || isCommentsOpen) 0f else 1f,
         animationSpec = tween(durationMillis = 150),
         label = "ShortsTopChromeAlpha",
     )
@@ -241,12 +252,14 @@ fun ShortsScreen(
                     state = pagerState,
                     key = { index -> "${shorts[index].id}-$index" },
                     modifier = Modifier.fillMaxSize(),
+                    userScrollEnabled = !isCommentsOpen,
                     beyondViewportPageCount = 1,
                 ) { page ->
                     val item = shorts[page]
                     ShortPage(
                         video = item,
                         isActive = pagerState.currentPage == page,
+                        topPadding = (contentPadding.calculateTopPadding() - 58.dp).coerceAtLeast(0.dp),
                         bottomPadding = contentPadding.calculateBottomPadding(),
                         session = session,
                         prefetchedMetadata = metadataCache[item.id],
@@ -259,6 +272,11 @@ fun ShortsScreen(
                         onHoldingChanged = { holding ->
                             if (pagerState.currentPage == page) {
                                 isHoldingAnyShort = holding
+                            }
+                        },
+                        onCommentsVisibilityChanged = { visible ->
+                            if (pagerState.currentPage == page) {
+                                isCommentsOpen = visible
                             }
                         },
                     )
@@ -282,12 +300,14 @@ fun ShortsScreen(
 private fun ShortPage(
     video: VideoItem,
     isActive: Boolean,
+    topPadding: Dp,
     bottomPadding: Dp,
     session: YouTubeSession?,
     prefetchedMetadata: VideoMetadata?,
     onVideoWatched: (VideoItem) -> Unit,
     onMetadataLoaded: (VideoMetadata) -> Unit,
     onHoldingChanged: (Boolean) -> Unit,
+    onCommentsVisibilityChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val gestureScope = rememberCoroutineScope()
@@ -308,12 +328,52 @@ private fun ShortPage(
     var didHoldOnCurrentPress by remember(video.id) { mutableStateOf(false) }
     var wasPlayingBeforeHold by remember(video.id) { mutableStateOf(false) }
     var wasPlayingBeforeSeek by remember(video.id) { mutableStateOf(false) }
+    var showComments by remember(video.id) { mutableStateOf(false) }
+    var comments by remember(video.id) { mutableStateOf<List<VideoComment>>(emptyList()) }
+    var commentsContinuationToken by remember(video.id) { mutableStateOf<String?>(null) }
+    var commentsDisabled by remember(video.id) { mutableStateOf(false) }
+    var isLoadingComments by remember(video.id) { mutableStateOf(false) }
+    var isLoadingMoreComments by remember(video.id) { mutableStateOf(false) }
+    var loadedCommentCount by remember(video.id) { mutableStateOf<String?>(null) }
 
-    val overlayAlpha by animateFloatAsState(
-        targetValue = if (isHoldingToPause) 0f else 1f,
-        animationSpec = tween(durationMillis = 150),
-        label = "ShortOverlayAlpha",
-    )
+    LaunchedEffect(showComments, isActive) {
+        if (isActive) {
+            onCommentsVisibilityChanged(showComments)
+        }
+    }
+
+    LaunchedEffect(showComments, video.id, session) {
+        if (showComments && comments.isEmpty() && !isLoadingComments && !commentsDisabled) {
+            isLoadingComments = true
+            val engagement = withContext(Dispatchers.IO) {
+                InnerTubeClient.fetchVideoEngagement(video.id, session).getOrNull()
+            }
+            if (engagement != null) {
+                loadedCommentCount = engagement.commentCount ?: prefetchedMetadata?.commentCount
+                commentsDisabled = engagement.commentsDisabled
+                if (engagement.comments.isNotEmpty()) {
+                    comments = engagement.comments
+                }
+                val token = engagement.commentsContinuationToken
+                if (!engagement.commentsDisabled && !token.isNullOrBlank()) {
+                    val page = withContext(Dispatchers.IO) {
+                        InnerTubeClient.fetchVideoCommentsPage(token, session).getOrNull()
+                    }
+                    if (page != null) {
+                        if (page.comments.isNotEmpty()) {
+                            comments = page.comments
+                        }
+                        commentsContinuationToken = page.continuationToken
+                    }
+                }
+            }
+            isLoadingComments = false
+        }
+    }
+
+    BackHandler(enabled = showComments && isActive) {
+        showComments = false
+    }
 
     val displayTitle = prefetchedMetadata?.title?.takeIf { it.isNotBlank() } ?: video.title
     val displayChannel = prefetchedMetadata?.author?.takeIf { it.isNotBlank() } ?: video.channelName
@@ -340,7 +400,14 @@ private fun ShortPage(
         }
         loading = true
         val result = withContext(Dispatchers.IO) {
-            InnerTubeClient.fetchVideoPlaybackStreams(video.id)
+            InnerTubeClient.fetchVideoPlaybackStreams(video.id, session = session)
+                .recoverCatching {
+                    InnerTubeClient.fetchVideoPlaybackStreams(
+                        videoId = video.id,
+                        forceIosProducerClient = true,
+                        session = session,
+                    ).getOrThrow()
+                }
         }
         result.fold(
             onSuccess = { streams ->
@@ -395,44 +462,91 @@ private fun ShortPage(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (player != null && isActive) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { viewContext ->
-                    (LayoutInflater.from(viewContext)
-                        .inflate(R.layout.video_player_surface, null, false) as PlayerView).apply {
-                        useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        setShutterBackgroundColor(android.graphics.Color.BLACK)
-                        this.player = player
-                    }
-                },
-                update = { it.player = player },
-                onRelease = { it.player = null },
-            )
-        } else {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        val totalHeight = maxHeight
+        val videoAreaFraction by animateFloatAsState(
+            targetValue = if (showComments) 0.31f else 1f,
+            animationSpec = tween(durationMillis = 260),
+            label = "ShortVideoAreaFraction",
+        )
+        val overlayAlpha by animateFloatAsState(
+            targetValue = if (isHoldingToPause || showComments) 0f else 1f,
+            animationSpec = tween(durationMillis = 150),
+            label = "ShortOverlayAlpha",
+        )
+
+        if (showComments) {
             AsyncImage(
                 model = video.thumbnailUrl,
-                contentDescription = video.title,
-                contentScale = ContentScale.Fit,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black),
+                    .fillMaxWidth()
+                    .height(totalHeight * 0.38f)
+                    .blur(48.dp),
             )
-            if (loading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center),
-                    color = MaterialTheme.colorScheme.primary,
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(totalHeight * 0.38f)
+                    .background(Color.Black.copy(alpha = 0.45f)),
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(totalHeight * videoAreaFraction)
+                .padding(top = if (showComments) topPadding else 0.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (player != null && isActive) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { viewContext ->
+                        (LayoutInflater.from(viewContext)
+                            .inflate(R.layout.video_player_surface, null, false) as PlayerView).apply {
+                            useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            this.player = player
+                        }
+                    },
+                    update = { it.player = player },
+                    onRelease = { it.player = null },
+                )
+            } else {
+                AsyncImage(
+                    model = video.thumbnailUrl,
+                    contentDescription = video.title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            if (showComments) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { showComments = false })
+                        },
                 )
             }
         }
 
         // Шар жестів: клік — пауза/відтворення, затискання — TikTok-пауза без інтерфейсу
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(video.id, isActive) {
+        if (!showComments) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(video.id, isActive) {
                     detectTapGestures(
                         onPress = {
                             didHoldOnCurrentPress = false
@@ -470,7 +584,8 @@ private fun ShortPage(
                         },
                     )
                 },
-        )
+            )
+        }
 
         // Індикатор паузи по центру (лише при звичайній паузі кліком)
         AnimatedVisibility(
@@ -610,8 +725,8 @@ private fun ShortPage(
             ShortAction(
                 icon = Icons.Rounded.ChatBubbleOutline,
                 contentDescription = "Коментарі",
-                count = formatCompactCount(prefetchedMetadata?.commentCount),
-                onClick = {},
+                count = formatCompactCount(loadedCommentCount ?: prefetchedMetadata?.commentCount),
+                onClick = { showComments = true },
             )
             ShortAction(
                 icon = if (saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
@@ -660,6 +775,50 @@ private fun ShortPage(
                 .padding(bottom = bottomPadding)
                 .graphicsLayer { alpha = overlayAlpha },
         )
+
+        AnimatedVisibility(
+            visible = showComments,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(totalHeight * 0.69f),
+        ) {
+            YouTubeCommentsSheet(
+                commentCount = formatCompactCount(loadedCommentCount ?: prefetchedMetadata?.commentCount)
+                    ?: loadedCommentCount
+                    ?: prefetchedMetadata?.commentCount,
+                comments = comments,
+                isLoading = isLoadingComments,
+                isLoadingMore = isLoadingMoreComments,
+                hasMore = !commentsContinuationToken.isNullOrBlank(),
+                commentsDisabled = commentsDisabled,
+                session = session,
+                bottomPadding = bottomPadding,
+                onLoadMore = {
+                    val nextToken = commentsContinuationToken
+                    if (!nextToken.isNullOrBlank() && !isLoadingMoreComments) {
+                        isLoadingMoreComments = true
+                        gestureScope.launch {
+                            val page = withContext(Dispatchers.IO) {
+                                InnerTubeClient.fetchVideoCommentsPage(nextToken, session)
+                                    .getOrNull()
+                            }
+                            if (page != null) {
+                                comments = (comments + page.comments)
+                                    .distinctBy { "${it.author}::${it.text}" }
+                                commentsContinuationToken = page.continuationToken
+                            } else {
+                                commentsContinuationToken = null
+                            }
+                            isLoadingMoreComments = false
+                        }
+                    }
+                },
+                onClose = { showComments = false },
+            )
+        }
     }
 }
 

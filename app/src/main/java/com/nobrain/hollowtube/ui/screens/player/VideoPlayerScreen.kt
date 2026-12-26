@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -18,6 +19,9 @@ import android.widget.Toast
 import android.view.LayoutInflater
 import android.view.KeyEvent
 import android.view.TextureView
+import android.view.WindowManager
+import androidx.compose.runtime.key
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -187,6 +191,7 @@ import com.nobrain.hollowtube.data.innertube.VideoItem
 import com.nobrain.hollowtube.data.innertube.formatCompactCount
 import com.nobrain.hollowtube.data.innertube.formatExactCount
 import com.nobrain.hollowtube.data.auth.YouTubeSession
+import com.nobrain.hollowtube.ui.components.YouTubeCommentsSheet
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -241,13 +246,16 @@ fun YouTubePlayerOverlay(
     var engagement by remember(video.id) { mutableStateOf(VideoEngagement()) }
     var sponsorSegments by remember(video.id) { mutableStateOf<List<SponsorSegment>>(emptyList()) }
     var comments by remember(video.id) { mutableStateOf<List<VideoComment>>(emptyList()) }
+    var commentsContinuationToken by remember(video.id) { mutableStateOf<String?>(null) }
     var isLoadingComments by remember(video.id) { mutableStateOf(false) }
+    var isLoadingMoreComments by remember(video.id) { mutableStateOf(false) }
     var videoAspectRatio by remember(video.id) { mutableFloatStateOf(16f / 9f) }
     var ambientBitmap by remember(video.id) { mutableStateOf<ImageBitmap?>(null) }
     var miniOffsetXPx by remember(video.id) { mutableFloatStateOf(0f) }
     var miniOffsetYPx by remember(video.id) { mutableFloatStateOf(0f) }
     var panelDragOffsetPx by remember(video.id) { mutableFloatStateOf(0f) }
     var isPanelDragging by remember(video.id) { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
     val latestRelatedVideos by rememberUpdatedState(relatedVideos)
     val latestOnVideoClick by rememberUpdatedState(onVideoClick)
 
@@ -366,6 +374,7 @@ fun YouTubePlayerOverlay(
 
     LaunchedEffect(video.id, session) {
         isLoadingComments = true
+        commentsContinuationToken = null
         val loaded = withContext(Dispatchers.IO) {
             InnerTubeClient.fetchVideoEngagement(video.id, session).getOrNull()
         } ?: VideoEngagement()
@@ -375,11 +384,14 @@ fun YouTubePlayerOverlay(
         }
         val token = loaded.commentsContinuationToken
         if (!loaded.commentsDisabled && !token.isNullOrBlank()) {
-            val fetched = withContext(Dispatchers.IO) {
-                InnerTubeClient.fetchVideoComments(token).getOrDefault(emptyList())
+            val page = withContext(Dispatchers.IO) {
+                InnerTubeClient.fetchVideoCommentsPage(token, session).getOrNull()
             }
-            if (fetched.isNotEmpty()) {
-                comments = fetched
+            if (page != null) {
+                if (page.comments.isNotEmpty()) {
+                    comments = page.comments
+                }
+                commentsContinuationToken = page.continuationToken
             }
         }
         isLoadingComments = false
@@ -418,13 +430,18 @@ fun YouTubePlayerOverlay(
         }
     }
 
-    DisposableEffect(isFullscreen, isExpanded, context) {
+    val isVerticalVideo = videoAspectRatio in 0.01f..0.95f
+    DisposableEffect(isFullscreen, isExpanded, isVerticalVideo, context) {
         val activity = context.findActivity()
         val window = activity?.window
         if (activity != null && window != null) {
             val controller = WindowCompat.getInsetsController(window, window.decorView)
             if (isExpanded && isFullscreen) {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                activity.requestedOrientation = if (isVerticalVideo) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -461,7 +478,7 @@ fun YouTubePlayerOverlay(
         val inFullscreen = isExpanded && isFullscreen
         val fillWholeWindow = inFullscreen || isInPipMode
         val fullscreenSectionPanelWidth =
-            if (inFullscreen && showFullscreenSections && sectionItems.isNotEmpty()) {
+            if (inFullscreen && screenWidth > screenHeight && showFullscreenSections && sectionItems.isNotEmpty()) {
             (screenWidth * 0.36f)
                 .coerceAtMost(320.dp)
                 .coerceAtLeast(220.dp)
@@ -637,15 +654,38 @@ fun YouTubePlayerOverlay(
 
                 AnimatedVisibility(
                     visible = showCommentsSheet && isExpanded && !inFullscreen,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    enter = slideInVertically { it / 3 } + fadeIn(),
+                    exit = slideOutVertically { it / 3 } + fadeOut(),
                 ) {
-                    VideoCommentsPanel(
+                    YouTubeCommentsSheet(
                         commentCount = engagement.commentCount,
                         comments = comments,
                         isLoading = isLoadingComments,
+                        isLoadingMore = isLoadingMoreComments,
+                        hasMore = !commentsContinuationToken.isNullOrBlank(),
                         commentsDisabled = engagement.commentsDisabled,
+                        session = session,
                         bottomPadding = miniPlayerBottomOffset,
+                        onLoadMore = {
+                            val nextToken = commentsContinuationToken
+                            if (!nextToken.isNullOrBlank() && !isLoadingMoreComments) {
+                                isLoadingMoreComments = true
+                                coroutineScope.launch {
+                                    val page = withContext(Dispatchers.IO) {
+                                        InnerTubeClient.fetchVideoCommentsPage(nextToken, session)
+                                            .getOrNull()
+                                    }
+                                    if (page != null) {
+                                        comments = (comments + page.comments)
+                                            .distinctBy { "${it.author}::${it.text}" }
+                                        commentsContinuationToken = page.continuationToken
+                                    } else {
+                                        commentsContinuationToken = null
+                                    }
+                                    isLoadingMoreComments = false
+                                }
+                            }
+                        },
                         onClose = { showCommentsSheet = false },
                     )
                 }
@@ -879,6 +919,7 @@ fun YouTubePlayerOverlay(
         ) {
             YouTubePlayerSurface(
                 video = video,
+                session = session,
                 chapters = engagement.chapters,
                 sponsorSegments = sponsorSegments,
                 skipSponsorsAutomatically = skipSponsorsAutomatically,
@@ -1985,6 +2026,7 @@ private fun ChannelAvatar(video: VideoItem, size: Dp) {
 @Composable
 private fun YouTubePlayerSurface(
     video: VideoItem,
+    session: YouTubeSession?,
     chapters: List<VideoChapter>,
     sponsorSegments: List<SponsorSegment>,
     skipSponsorsAutomatically: Boolean,
@@ -2056,20 +2098,47 @@ private fun YouTubePlayerSurface(
             loadError = null
             val result = withContext(Dispatchers.IO) {
                 if (useProgressiveFallback) {
-                    Log.i("VideoPlayerScreen", "Requesting tokenless progressive fallback")
+                    if (autoRecoveryCount <= 1) {
+                        Log.i("VideoPlayerScreen", "Trying IOS adaptive HD fallback after HTTP 403")
+                        InnerTubeClient.fetchVideoPlaybackStreams(
+                            videoId = video.id,
+                            forceIosClient = true,
+                            session = session,
+                        ).recoverCatching {
+                            InnerTubeClient.fetchVideoPlaybackStreams(
+                                videoId = video.id,
+                                forceIosProducerClient = true,
+                                session = session,
+                            ).getOrThrow()
+                        }
+                    } else {
+                        Log.i("VideoPlayerScreen", "Requesting tokenless progressive fallback")
+                        InnerTubeClient.fetchVideoPlaybackStreams(
+                            videoId = video.id,
+                            forceIosProducerClient = true,
+                            session = session,
+                        )
+                    }
+                } else {
                     InnerTubeClient.fetchVideoPlaybackStreams(
                         videoId = video.id,
-                        forceIosProducerClient = true,
+                        session = session,
                     )
-                } else {
-                    InnerTubeClient.fetchVideoPlaybackStreams(video.id)
                 }
             }
             result.fold(
                 onSuccess = {
+                    val supportsHdr = isDisplayHdrSupported(context)
+                    val initialVideoUrl = if (supportsHdr) {
+                        it.qualities.firstOrNull { q -> q.isHdr && q.height <= 1080 }?.url
+                            ?: it.qualities.firstOrNull { q -> q.isHdr }?.url
+                            ?: it.videoUrl
+                    } else {
+                        it.videoUrl
+                    }
                     streams = it
                     selectedAudioUrl = it.audioUrl
-                    selectedQualityUrl = it.videoUrl
+                    selectedQualityUrl = initialVideoUrl
                     if (it.isMuxedProgressive) {
                         Log.i("VideoPlayerScreen", "Using tokenless progressive fallback after HTTP 403")
                     }
@@ -2104,10 +2173,21 @@ private fun YouTubePlayerSurface(
                 videoId = video.id,
                 onHttp403 = {
                     Handler(Looper.getMainLooper()).post {
-                        if (!useProgressiveFallback) {
+                        if (autoRecoveryCount == 0) {
                             Log.w(
                                 "VideoPlayerScreen",
-                                "Adaptive stream returned HTTP 403; retrying with progressive playback",
+                                "Adaptive stream returned HTTP 403; refreshing stream URLs",
+                            )
+                            autoRecoveryCount++
+                            pendingResumePositionMs =
+                                (currentPosition * 1_000).toLong().coerceAtLeast(0L)
+                            streams = null
+                            playerInstanceKey++
+                            playerError = null
+                        } else if (!useProgressiveFallback) {
+                            Log.w(
+                                "VideoPlayerScreen",
+                                "Adaptive stream returned HTTP 403; retrying with fallback client",
                             )
                             useProgressiveFallback = true
                             pendingResumePositionMs =
@@ -2137,17 +2217,27 @@ private fun YouTubePlayerSurface(
                         playerError = error.message ?: "Progressive playback failed"
                         return
                     }
-                    if (!useProgressiveFallback && error.hasHttpStatus(403)) {
-                        Log.w(
-                            "VideoPlayerScreen",
-                            "Adaptive stream returned HTTP 403; retrying with progressive playback",
-                        )
-                        useProgressiveFallback = true
-                        pendingResumePositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
-                        streams = null
-                        playerInstanceKey++
-                        playerError = null
-                        return
+                    if (error.hasHttpStatus(403)) {
+                        if (autoRecoveryCount == 0) {
+                            autoRecoveryCount++
+                            pendingResumePositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
+                            streams = null
+                            playerInstanceKey++
+                            playerError = null
+                            return
+                        }
+                        if (!useProgressiveFallback) {
+                            Log.w(
+                                "VideoPlayerScreen",
+                                "Adaptive stream returned HTTP 403; retrying with fallback client",
+                            )
+                            useProgressiveFallback = true
+                            pendingResumePositionMs = activePlayer.currentPosition.coerceAtLeast(0L)
+                            streams = null
+                            playerInstanceKey++
+                            playerError = null
+                            return
+                        }
                     }
                     if (autoRecoveryCount < 2) {
                         autoRecoveryCount++
@@ -2188,6 +2278,27 @@ private fun YouTubePlayerSurface(
             onPlayerReady(video, activePlayer)
             onDispose {
                 activePlayer.removeListener(listener)
+            }
+        }
+    }
+    DisposableEffect(player, streams?.loudnessDb) {
+        val activePlayer = player
+        if (activePlayer == null) {
+            onDispose { }
+        } else {
+            val targetGainMb = computeLoudnessGainMb(streams?.loudnessDb)
+            val enhancer = if (targetGainMb > 0) {
+                runCatching {
+                    LoudnessEnhancer(activePlayer.audioSessionId).apply {
+                        setTargetGain(targetGainMb)
+                        enabled = true
+                    }
+                }.getOrNull()
+            } else {
+                null
+            }
+            onDispose {
+                runCatching { enhancer?.release() }
             }
         }
     }
@@ -2320,26 +2431,36 @@ private fun YouTubePlayerSurface(
                     .hazeSource(playerHazeState),
             ) {
                 if (player != null) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { viewContext ->
-                            (LayoutInflater.from(viewContext)
-                                .inflate(R.layout.video_player_surface, null, false) as PlayerView).apply {
-                                useController = false
-                                setShutterBackgroundColor(android.graphics.Color.BLACK)
-                                this.player = player
-                                playerViewRef = this
-                            }
-                        },
-                        update = {
-                            it.player = player
-                            playerViewRef = it
-                        },
-                        onRelease = {
-                            it.player = null
-                            if (playerViewRef === it) playerViewRef = null
-                        },
-                    )
+                    val isCurrentQualityHdr = streams?.qualities
+                        ?.firstOrNull { it.url == (selectedQualityUrl ?: streams?.videoUrl) }
+                        ?.isHdr == true
+                    val surfaceLayout = if (isCurrentQualityHdr) {
+                        R.layout.video_player_hdr_surface
+                    } else {
+                        R.layout.video_player_surface
+                    }
+                    key(isCurrentQualityHdr) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { viewContext ->
+                                (LayoutInflater.from(viewContext)
+                                    .inflate(surfaceLayout, null, false) as PlayerView).apply {
+                                    useController = false
+                                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                    this.player = player
+                                    playerViewRef = this
+                                }
+                            },
+                            update = {
+                                it.player = player
+                                playerViewRef = it
+                            },
+                            onRelease = {
+                                it.player = null
+                                if (playerViewRef === it) playerViewRef = null
+                            },
+                        )
+                    }
                 } else {
                     Box(
                         Modifier
@@ -2360,7 +2481,12 @@ private fun YouTubePlayerSurface(
                                     stringResource(R.string.video_playback_error, loadError.orEmpty()),
                                     color = Color.White,
                                 )
-                                Button(onClick = { retry++ }) {
+                                Button(onClick = {
+                                    useProgressiveFallback = false
+                                    autoRecoveryCount = 0
+                                    loadError = null
+                                    retry++
+                                }) {
                                     Text(stringResource(R.string.action_retry))
                                 }
                             }
@@ -2703,7 +2829,10 @@ private fun YouTubePlayerSurface(
                                     settingsPage = "main"
                                 },
                             )
-                            streams?.qualities?.distinctBy { it.height }?.forEach { quality ->
+                            val supportsHdr = remember(context) { isDisplayHdrSupported(context) }
+                            streams?.qualities
+                                ?.filter { supportsHdr || !it.isHdr }
+                                ?.forEach { quality ->
                                 ListItem(
                                     headlineContent = { Text(quality.label) },
                                     trailingContent = {
@@ -2967,7 +3096,9 @@ internal fun createVideoPlayer(
     captionUrl: String? = null,
     startPositionMs: Long = 0L,
 ): ExoPlayer {
-    val selectedVideoHeight = streams.qualities.firstOrNull { it.url == videoUrl }?.height
+    val selectedQuality = streams.qualities.firstOrNull { it.url == videoUrl }
+    val selectedVideoHeight = selectedQuality?.height
+    val selectedVideoIsHdr = selectedQuality?.isHdr == true
     val selectedAudioTrack = streams.audioTracks.firstOrNull { it.url == audioUrl }
     val videoSource = ProgressiveMediaSource.Factory(
         FiniteRangeDataSource.Factory(
@@ -2981,6 +3112,7 @@ internal fun createVideoPlayer(
                         currentUrl = videoUrl,
                         currentUserAgent = streams.playbackUserAgent,
                         videoHeight = selectedVideoHeight,
+                        isHdr = selectedVideoIsHdr,
                         forceIosProducerClient = streams.isMuxedProgressive,
                     )
                 }
@@ -3038,6 +3170,7 @@ internal fun createVideoPlayer(
             ?: MergingMediaSource(videoSource, subtitleSource)
     }
     val renderersFactory = DefaultRenderersFactory(context).apply {
+        setEnableDecoderFallback(true)
         if (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish") {
             setMediaCodecSelector(MediaCodecSelector.PREFER_SOFTWARE)
         }
@@ -3052,7 +3185,7 @@ internal fun createVideoPlayer(
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .build(),
             true,
         )
@@ -3095,11 +3228,32 @@ private val playbackLoadErrorPolicy = object : DefaultLoadErrorHandlingPolicy() 
         }
 }
 
+private fun isDisplayHdrSupported(context: Context): Boolean {
+    val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        context.display
+    } else {
+        @Suppress("DEPRECATION")
+        (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay
+    }
+    val hdrTypes = display?.hdrCapabilities?.supportedHdrTypes
+    return hdrTypes != null && hdrTypes.isNotEmpty()
+}
+
+internal fun computeLoudnessGainMb(loudnessDb: Double?): Int {
+    if (loudnessDb == null || !loudnessDb.isFinite()) return 300
+    return if (loudnessDb < 0.0) {
+        ((-loudnessDb) * 100.0).roundToInt().coerceIn(0, 1_200)
+    } else {
+        0
+    }
+}
+
 private fun refreshPlaybackStreamUrl(
     videoId: String,
     currentUrl: String,
     currentUserAgent: String,
     videoHeight: Int? = null,
+    isHdr: Boolean = false,
     isAudio: Boolean = false,
     audioTrackId: String? = null,
     isOriginalAudio: Boolean? = null,
@@ -3107,7 +3261,7 @@ private fun refreshPlaybackStreamUrl(
 ): RefreshedPlaybackStream? {
     val refreshedStreams = InnerTubeClient.fetchVideoPlaybackStreams(
         videoId = videoId,
-        forceAndroidClient = !forceIosProducerClient,
+        forceAndroidClient = false,
         forceIosProducerClient = forceIosProducerClient,
     ).getOrElse {
         throw IOException("Failed to refresh YouTube playback stream", it)
@@ -3120,7 +3274,8 @@ private fun refreshPlaybackStreamUrl(
         } else if (isAudio) {
             refreshedStreams.audioUrl
         } else if (videoHeight != null) {
-            refreshedStreams.qualities.firstOrNull { it.height == videoHeight }?.url
+            refreshedStreams.qualities.firstOrNull { it.height == videoHeight && it.isHdr == isHdr }?.url
+                ?: refreshedStreams.qualities.firstOrNull { it.height == videoHeight }?.url
         } else {
             refreshedStreams.videoUrl
         }

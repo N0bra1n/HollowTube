@@ -26,6 +26,37 @@ class AudioTrackSelectionTest {
         assertNull(selectInitialAudioTrack(emptyList()))
     }
 
+    @Test
+    fun selectsHighestBitrateStereoNonDrcPerAudioTrack() {
+        val lowBitrate = AudioTrackOption(
+            id = "en:original",
+            label = "English",
+            languageCode = "en",
+            url = "https://example.com/low",
+            isOriginal = true,
+            bitrate = 48_000,
+            isStereo = true,
+            isDrc = false,
+        )
+        val highBitrate = lowBitrate.copy(
+            url = "https://example.com/high",
+            bitrate = 160_000,
+        )
+        val drcTrack = lowBitrate.copy(
+            url = "https://example.com/drc",
+            bitrate = 165_000,
+            isDrc = true,
+        )
+        val surroundTrack = lowBitrate.copy(
+            url = "https://example.com/51",
+            bitrate = 384_000,
+            isStereo = false,
+        )
+
+        val selected = selectBestAudioTracks(listOf(lowBitrate, drcTrack, surroundTrack, highBitrate))
+        assertEquals(listOf(highBitrate), selected)
+    }
+
     private fun track(languageCode: String, isOriginal: Boolean) = AudioTrackOption(
         id = languageCode,
         label = languageCode,

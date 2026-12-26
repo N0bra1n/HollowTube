@@ -27,6 +27,9 @@ object InnerTubeClient {
     private const val ANDROID_CLIENT_VERSION = "20.14.43"
     private const val ANDROID_USER_AGENT =
         "com.google.android.youtube/20.14.43 (Linux; U; Android 15; en_US; Mobile; Build/AP3A.241005.015)"
+    private const val IOS_CLIENT_VERSION = "20.10.4"
+    private const val IOS_USER_AGENT =
+        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
     private const val IOS_PRODUCER_CLIENT_VERSION = "0.10"
     private const val IOS_PRODUCER_USER_AGENT =
         "com.google.ios.youtubeproducer/0.10 (iPhone16,2; U; CPU iOS 18_6_2 like Mac OS X;)"
@@ -36,6 +39,10 @@ object InnerTubeClient {
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
     private const val LIBRARY_HISTORY_LIMIT = 20
+
+    @Volatile
+    private var cachedVisitorData: String? = null
+    private val visitorDataLock = Any()
 
     /**
      * Завантажує ім'я, handle, email та аватар активного YouTube акаунта.
@@ -475,56 +482,174 @@ object InnerTubeClient {
         Log.e(TAG, "fetchChannelProfile failed for channelId=$channelId", it)
     }
 
+    private fun getOrFetchVisitorData(forceRefresh: Boolean = false): String? {
+        if (!forceRefresh) {
+            cachedVisitorData?.let { return it }
+        }
+        return synchronized(visitorDataLock) {
+            if (!forceRefresh) {
+                cachedVisitorData?.let { return@synchronized it }
+            }
+            val fetched = runCatching {
+                val connection = (URL("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                    .openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "*/*")
+                    setRequestProperty("User-Agent", USER_AGENT)
+                }
+                try {
+                    val body = JSONObject().put(
+                        "context",
+                        JSONObject().put(
+                            "client",
+                            JSONObject()
+                                .put("clientName", WEB_CLIENT_NAME)
+                                .put("clientVersion", WEB_CLIENT_VERSION)
+                                .put("hl", "uk")
+                                .put("gl", "UA"),
+                        ),
+                    )
+                    connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    if (connection.responseCode !in 200..299) return@runCatching null
+                    val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    json.optJSONObject("responseContext")
+                        ?.optString("visitorData")
+                        ?.takeIf { it.isNotBlank() }
+                } finally {
+                    connection.disconnect()
+                }
+            }.getOrNull()
+            if (fetched != null) {
+                cachedVisitorData = fetched
+            }
+            fetched ?: cachedVisitorData
+        }
+    }
+
+    private fun JSONObject.hasPlayableStreams(): Boolean {
+        if (optJSONObject("playabilityStatus")?.optString("status") != "OK") return false
+        val streaming = optJSONObject("streamingData") ?: return false
+        return (streaming.optJSONArray("adaptiveFormats")?.length() ?: 0) > 0 ||
+            (streaming.optJSONArray("formats")?.length() ?: 0) > 0
+    }
+
     private fun fetchPlayerResponse(
         videoId: String,
         forceAndroidClient: Boolean = false,
+        forceIosClient: Boolean = false,
         forceIosProducerClient: Boolean = false,
-    ): JSONObject {
+        @Suppress("UNUSED_PARAMETER") session: YouTubeSession? = null,
+    ): Pair<JSONObject, String> {
         require(videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) { "Invalid YouTube video ID" }
+        val visitorData = getOrFetchVisitorData()
+
         if (forceIosProducerClient) {
             return requestPlayerResponse(
                 videoId = videoId,
-                context = buildIosProducerContext(),
+                context = buildIosProducerContext(visitorData),
                 clientNameHeader = "92",
                 clientVersion = IOS_PRODUCER_CLIENT_VERSION,
                 userAgent = IOS_PRODUCER_USER_AGENT,
-            )
+                visitorData = visitorData,
+            ) to IOS_PRODUCER_USER_AGENT
+        }
+        if (forceIosClient) {
+            return requestPlayerResponse(
+                videoId = videoId,
+                context = buildIosContext(visitorData),
+                clientNameHeader = "5",
+                clientVersion = IOS_CLIENT_VERSION,
+                userAgent = IOS_USER_AGENT,
+                visitorData = visitorData,
+            ) to IOS_USER_AGENT
         }
         if (forceAndroidClient) {
             return requestPlayerResponse(
                 videoId = videoId,
-                context = buildAndroidContext(),
+                context = buildAndroidContext(visitorData),
                 clientNameHeader = "3",
                 clientVersion = ANDROID_CLIENT_VERSION,
                 userAgent = ANDROID_USER_AGENT,
-            )
+                visitorData = visitorData,
+            ) to ANDROID_USER_AGENT
         }
+
         val vrResult = runCatching {
             requestPlayerResponse(
                 videoId = videoId,
-                context = buildAndroidVrContext(),
+                context = buildAndroidVrContext(visitorData),
                 clientNameHeader = "28",
                 clientVersion = ANDROID_VR_CLIENT_VERSION,
                 userAgent = ANDROID_VR_USER_AGENT,
+                visitorData = visitorData,
             )
         }.onFailure {
-            Log.w(TAG, "ANDROID_VR player request failed for $videoId, falling back to ANDROID", it)
+            Log.w(TAG, "ANDROID_VR player request failed for $videoId, falling back", it)
         }.getOrNull()
 
-        if (vrResult != null &&
-            vrResult.optJSONObject("playabilityStatus")?.optString("status") == "OK" &&
-            (vrResult.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")?.length() ?: 0) > 0
-        ) {
-            return vrResult
+        if (vrResult != null && vrResult.hasPlayableStreams()) {
+            return vrResult to ANDROID_VR_USER_AGENT
         }
 
-        return requestPlayerResponse(
+        // Refresh visitorData if the initial client was rejected (e.g. bot check / rate limit)
+        val freshVisitorData = getOrFetchVisitorData(forceRefresh = true) ?: visitorData
+        if (freshVisitorData != null && freshVisitorData != visitorData) {
+            val freshVrResult = runCatching {
+                requestPlayerResponse(
+                    videoId = videoId,
+                    context = buildAndroidVrContext(freshVisitorData),
+                    clientNameHeader = "28",
+                    clientVersion = ANDROID_VR_CLIENT_VERSION,
+                    userAgent = ANDROID_VR_USER_AGENT,
+                    visitorData = freshVisitorData,
+                )
+            }.getOrNull()
+            if (freshVrResult != null && freshVrResult.hasPlayableStreams()) {
+                return freshVrResult to ANDROID_VR_USER_AGENT
+            }
+        }
+
+        val iosResult = runCatching {
+            requestPlayerResponse(
+                videoId = videoId,
+                context = buildIosContext(freshVisitorData),
+                clientNameHeader = "5",
+                clientVersion = IOS_CLIENT_VERSION,
+                userAgent = IOS_USER_AGENT,
+                visitorData = freshVisitorData,
+            )
+        }.getOrNull()
+        if (iosResult != null && iosResult.hasPlayableStreams()) {
+            return iosResult to IOS_USER_AGENT
+        }
+
+        val iosProducerResult = runCatching {
+            requestPlayerResponse(
+                videoId = videoId,
+                context = buildIosProducerContext(freshVisitorData),
+                clientNameHeader = "92",
+                clientVersion = IOS_PRODUCER_CLIENT_VERSION,
+                userAgent = IOS_PRODUCER_USER_AGENT,
+                visitorData = freshVisitorData,
+            )
+        }.getOrNull()
+        if (iosProducerResult != null && iosProducerResult.hasPlayableStreams()) {
+            return iosProducerResult to IOS_PRODUCER_USER_AGENT
+        }
+
+        val fallbackResponse = vrResult ?: requestPlayerResponse(
             videoId = videoId,
-            context = buildAndroidContext(),
+            context = buildAndroidContext(freshVisitorData),
             clientNameHeader = "3",
             clientVersion = ANDROID_CLIENT_VERSION,
             userAgent = ANDROID_USER_AGENT,
+            visitorData = freshVisitorData,
         )
+        return fallbackResponse to ANDROID_USER_AGENT
     }
 
     private fun requestPlayerResponse(
@@ -533,6 +658,7 @@ object InnerTubeClient {
         clientNameHeader: String,
         clientVersion: String,
         userAgent: String,
+        visitorData: String? = null,
     ): JSONObject {
         val body = JSONObject()
             .put("context", context)
@@ -550,6 +676,9 @@ object InnerTubeClient {
             setRequestProperty("User-Agent", userAgent)
             setRequestProperty("X-Youtube-Client-Name", clientNameHeader)
             setRequestProperty("X-Youtube-Client-Version", clientVersion)
+            if (!visitorData.isNullOrBlank()) {
+                setRequestProperty("X-Goog-Visitor-Id", visitorData)
+            }
         }
         return try {
             connection.outputStream.use { output ->
@@ -570,7 +699,7 @@ object InnerTubeClient {
     fun fetchVideoMetadata(
         videoId: String,
     ): Result<VideoMetadata> = runCatching {
-        val response = fetchPlayerResponse(videoId)
+        val (response, _) = fetchPlayerResponse(videoId)
         val videoDetailsJson = response.optJSONObject("videoDetails")
         val microformat = response.optJSONObject("microformat")
             ?.optJSONObject("playerMicroformatRenderer")
@@ -716,7 +845,13 @@ object InnerTubeClient {
     fun fetchVideoComments(
         continuationToken: String,
         session: YouTubeSession? = null,
-    ): Result<List<VideoComment>> = runCatching {
+    ): Result<List<VideoComment>> =
+        fetchVideoCommentsPage(continuationToken, session).map { it.comments }
+
+    fun fetchVideoCommentsPage(
+        continuationToken: String,
+        session: YouTubeSession? = null,
+    ): Result<CommentsPage> = runCatching {
         val body = JSONObject()
             .put("context", buildWebContext(session))
             .put("continuation", continuationToken)
@@ -724,10 +859,15 @@ object InnerTubeClient {
             endpoint = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false",
             body = body,
             session = session,
-        ) ?: return@runCatching emptyList()
-        extractCommentsFromResponse(response)
+        ) ?: return@runCatching CommentsPage()
+        val comments = extractCommentsFromResponse(response)
+        val nextToken = extractCommentsContinuationToken(response, findCommentsEngagementPanel(response))
+        CommentsPage(
+            comments = comments,
+            continuationToken = nextToken?.takeIf { it != continuationToken },
+        )
     }.onFailure {
-        Log.w(TAG, "fetchVideoComments failed", it)
+        Log.w(TAG, "fetchVideoCommentsPage failed", it)
     }
 
     private fun findCommentsEngagementPanel(root: JSONObject): JSONObject? {
@@ -808,6 +948,24 @@ object InnerTubeClient {
         root: JSONObject,
         commentsPanel: JSONObject?,
     ): String? {
+        val endpoints = root.optJSONArray("onResponseReceivedEndpoints")
+        if (endpoints != null) {
+            for (i in 0 until endpoints.length()) {
+                val ep = endpoints.optJSONObject(i) ?: continue
+                val items = ep.optJSONObject("appendContinuationItemsAction")?.optJSONArray("continuationItems")
+                    ?: ep.optJSONObject("reloadContinuationItemsCommand")?.optJSONArray("continuationItems")
+                    ?: continue
+                for (j in items.length() - 1 downTo 0) {
+                    val item = items.optJSONObject(j) ?: continue
+                    val token = item.optJSONObject("continuationItemRenderer")
+                        ?.optJSONObject("continuationEndpoint")
+                        ?.optJSONObject("continuationCommand")
+                        ?.optString("token")
+                        ?.takeIf { it.isNotBlank() }
+                    if (token != null) return token
+                }
+            }
+        }
         commentsPanel?.let { panel ->
             findObjectByKey(panel, "continuationCommand")
                 ?.optString("token")
@@ -878,10 +1036,62 @@ object InnerTubeClient {
         val out = mutableListOf<VideoComment>()
         val seen = mutableSetOf<String>()
 
+        // Collect heart states & thread metadata (pinned, replies) keyed by commentKey / toolbarStateKey
+        val heartedToolbarKeys = mutableSetOf<String>()
+        val pinnedByCommentKey = mutableMapOf<String, String?>()
+        val repliesByCommentKey = mutableMapOf<String, Pair<String?, String?>>()
+
+        fun collectMetadata(node: Any?) {
+            when (node) {
+                is JSONObject -> {
+                    node.optJSONObject("engagementToolbarStateEntityPayload")?.let { state ->
+                        if (state.optString("heartState") == "TOOLBAR_HEART_STATE_HEARTED") {
+                            state.optString("key").takeIf { it.isNotBlank() }?.let(heartedToolbarKeys::add)
+                        }
+                    }
+                    node.optJSONObject("commentThreadRenderer")?.let { thread ->
+                        val vm = thread.optJSONObject("commentViewModel")
+                            ?.optJSONObject("commentViewModel")
+                        val commentKey = vm?.optString("commentKey")?.takeIf { it.isNotBlank() }
+                        val pinnedText = vm?.optString("pinnedText")?.takeIf { it.isNotBlank() }
+                        if (commentKey != null && pinnedText != null) {
+                            pinnedByCommentKey[commentKey] = pinnedText
+                        }
+                        val repliesRenderer = thread.optJSONObject("replies")
+                            ?.optJSONObject("commentRepliesRenderer")
+                        if (commentKey != null && repliesRenderer != null) {
+                            val replyLabel = extractText(
+                                repliesRenderer.optJSONObject("viewReplies")
+                                    ?.optJSONObject("buttonRenderer")
+                                    ?.optJSONObject("text"),
+                            )
+                            val replyToken = findObjectByKey(repliesRenderer, "continuationCommand")
+                                ?.optString("token")
+                                ?.takeIf { it.isNotBlank() }
+                            if (replyLabel != null || replyToken != null) {
+                                repliesByCommentKey[commentKey] = replyLabel to replyToken
+                            }
+                        }
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        collectMetadata(node.opt(keys.next()))
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        collectMetadata(node.opt(i))
+                    }
+                }
+            }
+        }
+        collectMetadata(root)
+
         fun collectModern(node: Any?) {
             when (node) {
                 is JSONObject -> {
                     node.optJSONObject("commentEntityPayload")?.let { payload ->
+                        val key = payload.optString("key").takeIf { it.isNotBlank() }
                         val props = payload.optJSONObject("properties")
                         val authorObj = payload.optJSONObject("author")
                         val toolbar = payload.optJSONObject("toolbar")
@@ -895,6 +1105,16 @@ object InnerTubeClient {
                         val likeCount = toolbar?.optString("likeCountNotliked")
                             ?.takeIf { it.isNotBlank() && it.any(Char::isDigit) }
                         val avatarUrl = normalizeUrl(authorObj?.optString("avatarThumbnailUrl"))
+                        val isCreator = authorObj?.optBoolean("isCreator", false) == true
+                        val toolbarKey = props?.optString("toolbarStateKey")
+                        val isHearted = (toolbarKey != null && toolbarKey in heartedToolbarKeys) ||
+                            !toolbar?.optString("heartActiveTooltip").isNullOrBlank()
+                        val creatorAvatarUrl = normalizeUrl(toolbar?.optString("creatorThumbnailUrl"))
+                        val pinnedText = key?.let { pinnedByCommentKey[it] }
+                        val (replyLabel, replyToken) = key?.let { repliesByCommentKey[it] } ?: (null to null)
+                        val fallbackReplyCount = toolbar?.optString("replyCount")
+                            ?.takeIf { it.isNotBlank() && it != "0" }
+                            ?.let { "$it відповід." }
                         if (text != null && seen.add("$author::$text")) {
                             out.add(
                                 VideoComment(
@@ -903,6 +1123,13 @@ object InnerTubeClient {
                                     publishedTime = publishedTime,
                                     likeCount = likeCount,
                                     avatarUrl = avatarUrl,
+                                    isPinned = pinnedText != null,
+                                    pinnedText = pinnedText,
+                                    isCreator = isCreator,
+                                    isHearted = isHearted,
+                                    creatorAvatarUrl = creatorAvatarUrl,
+                                    replyCountText = replyLabel ?: fallbackReplyCount,
+                                    repliesContinuationToken = replyToken,
                                 ),
                             )
                         }
@@ -918,6 +1145,17 @@ object InnerTubeClient {
                         val likeCount = extractText(renderer.optJSONObject("voteCount"))
                             ?.takeIf { it.isNotBlank() && it.any(Char::isDigit) }
                         val avatarUrl = normalizeUrl(findThumbnailUrl(renderer.optJSONObject("authorThumbnail")))
+                        val isCreator = renderer.optBoolean("authorIsChannelOwner", false)
+                        val pinnedText = extractText(
+                            renderer.optJSONObject("pinnedCommentBadge")
+                                ?.optJSONObject("pinnedCommentBadgeRenderer")
+                                ?.optJSONObject("label"),
+                        )
+                        val creatorHeart = findObjectByKey(renderer, "creatorHeartRenderer")
+                        val isHearted = creatorHeart?.optBoolean("isHearted", false) == true
+                        val creatorAvatarUrl = normalizeUrl(
+                            findThumbnailUrl(creatorHeart?.optJSONObject("creatorThumbnail")),
+                        )
                         if (text != null && seen.add("$author::$text")) {
                             out.add(
                                 VideoComment(
@@ -926,6 +1164,11 @@ object InnerTubeClient {
                                     publishedTime = publishedTime,
                                     likeCount = likeCount,
                                     avatarUrl = avatarUrl,
+                                    isPinned = pinnedText != null,
+                                    pinnedText = pinnedText,
+                                    isCreator = isCreator,
+                                    isHearted = isHearted,
+                                    creatorAvatarUrl = creatorAvatarUrl,
                                 ),
                             )
                         }
@@ -1059,14 +1302,17 @@ object InnerTubeClient {
     fun fetchVideoPlaybackStreams(
         videoId: String,
         forceAndroidClient: Boolean = false,
+        forceIosClient: Boolean = false,
         forceIosProducerClient: Boolean = false,
+        session: YouTubeSession? = null,
     ): Result<VideoPlaybackStreams> = runCatching {
-        val response = fetchPlayerResponse(videoId, forceAndroidClient, forceIosProducerClient)
-        val playbackUserAgent = when {
-            forceIosProducerClient -> IOS_PRODUCER_USER_AGENT
-            forceAndroidClient -> ANDROID_USER_AGENT
-            else -> ANDROID_VR_USER_AGENT
-        }
+        val (response, playbackUserAgent) = fetchPlayerResponse(
+            videoId = videoId,
+            forceAndroidClient = forceAndroidClient,
+            forceIosClient = forceIosClient,
+            forceIosProducerClient = forceIosProducerClient,
+            session = session,
+        )
 
         val playability = response.optJSONObject("playabilityStatus")
         val status = playability?.optString("status")
@@ -1075,37 +1321,66 @@ object InnerTubeClient {
                 ?: "YouTube cannot play this video"
         }
         val streamingData = response.optJSONObject("streamingData")
-        val formats = (if (forceIosProducerClient) {
-            streamingData?.optJSONArray("formats")
-        } else {
-            streamingData?.optJSONArray("adaptiveFormats")
-        })
+        val adaptiveArray = streamingData?.optJSONArray("adaptiveFormats")
+        val progressiveArray = streamingData?.optJSONArray("formats")
+        val useAdaptive = (adaptiveArray?.length() ?: 0) > 0
+        val formats = (if (useAdaptive) adaptiveArray else progressiveArray)
             ?: throw IllegalStateException("YouTube returned no playback formats")
+        val isMuxedProgressive = !useAdaptive
+
         val entries = (0 until formats.length())
             .mapNotNull { formats.optJSONObject(it) }
             .filter { !it.optString("url").isNullOrBlank() }
-        val qualityTracks = entries
-            .filter { it.optString("mimeType").startsWith("video/mp4") }
-            .distinctBy { it.optInt("height", 0) }
-            .filter { it.optInt("height", 0) > 0 }
-            .sortedByDescending { it.optInt("height", 0) }
-            .map {
-                val height = it.optInt("height")
-                VideoQualityTrack(height, "${height}p", it.getString("url"))
+
+        val videoCandidates = entries
+            .filter { format ->
+                val mime = format.optString("mimeType")
+                (mime.startsWith("video/mp4") || mime.startsWith("video/webm")) &&
+                    format.optInt("height", 0) > 0
             }
-        val preferredHeight = 720
-        val prioritizedVideoCandidates = qualityTracks.filter { it.height <= preferredHeight } +
-            qualityTracks.filter { it.height > preferredHeight }
-        val videoFormat = prioritizedVideoCandidates
+
+        val qualityTracks = videoCandidates
+            .groupBy { it.optInt("height", 0) to isHdrVideoFormat(it) }
+            .map { (key, group) ->
+                val (height, isHdr) = key
+                val bestFormat = group.maxWithOrNull(
+                    compareBy<JSONObject> { videoCodecRank(it.optString("mimeType")) }
+                        .thenBy { it.optInt("fps", 30) }
+                        .thenBy { it.optInt("bitrate", 0) },
+                ) ?: group.first()
+                val label = if (isHdr) "${height}p HDR" else "${height}p"
+                VideoQualityTrack(
+                    height = height,
+                    label = label,
+                    url = bestFormat.getString("url"),
+                    isHdr = isHdr,
+                )
+            }
+            .sortedWith(
+                compareByDescending<VideoQualityTrack> { it.height }
+                    .thenBy { it.isHdr },
+            )
+
+        val preferredHeight = 1080
+        val sdrQualities = qualityTracks.filterNot { it.isHdr }
+        val hdrQualities = qualityTracks.filter { it.isHdr }
+        val orderedSdr = sdrQualities.filter { it.height <= preferredHeight } +
+            sdrQualities.filter { it.height > preferredHeight }
+        val prioritizedVideoCandidates = orderedSdr + hdrQualities
+
+        val reachableVideoFormat = prioritizedVideoCandidates
             .firstOrNull { isPlaybackStreamAvailable(it.url, "video", it.label, playbackUserAgent) }
-            ?: prioritizedVideoCandidates.firstOrNull()
+        val videoFormat = reachableVideoFormat ?: prioritizedVideoCandidates.firstOrNull()
         checkNotNull(videoFormat) { "YouTube returned no reachable compatible video stream" }
 
-        val audioTracks = if (forceIosProducerClient) {
+        val rawAudioTracks = if (isMuxedProgressive) {
             emptyList()
         } else {
             entries
-                .filter { it.optString("mimeType").startsWith("audio/mp4") }
+                .filter { format ->
+                    val mime = format.optString("mimeType")
+                    mime.startsWith("audio/mp4") || mime.startsWith("audio/webm")
+                }
                 .map { format ->
                     val track = format.optJSONObject("audioTrack")
                     val languageCode = track?.optString("languageCode")
@@ -1116,6 +1391,11 @@ object InnerTubeClient {
                         ?.takeIf { it.isNotBlank() }
                         ?: localeTrackLabel(languageCode)
                     val trackType = extractAudioTrackType(format.optString("xtags"))
+                    val xtags = format.optString("xtags")
+                    val channels = format.optInt("audioChannels", 2)
+                    val bitrate = format.optInt("averageBitrate", format.optInt("bitrate", 0))
+                    val isDrc = format.optBoolean("isDrc", false) ||
+                        xtags.contains("drc=1", ignoreCase = true)
                     AudioTrackOption(
                         id = track?.optString("id")?.takeIf { it.isNotBlank() }
                             ?: "$languageCode:${trackType ?: "unknown"}",
@@ -1124,23 +1404,69 @@ object InnerTubeClient {
                         url = format.getString("url"),
                         isOriginal = trackType == "original" ||
                             label.contains("original", ignoreCase = true),
+                        bitrate = bitrate,
+                        isStereo = channels <= 2,
+                        isDrc = isDrc,
                     )
                 }
-                .distinctBy { "${it.id}:${it.isOriginal}" }
         }
+        val audioTracks = selectBestAudioTracks(rawAudioTracks)
         val preferredAudio = selectInitialAudioTrack(audioTracks)
         val prioritizedAudioCandidates = listOfNotNull(preferredAudio) +
             audioTracks.filterNot { it == preferredAudio }
-        val audioFormat = if (forceIosProducerClient) {
+        val reachableAudioFormat = if (isMuxedProgressive) {
             null
         } else {
             prioritizedAudioCandidates
                 .firstOrNull { isPlaybackStreamAvailable(it.url, "audio", it.label, playbackUserAgent) }
-                ?: preferredAudio
         }
-        if (!forceIosProducerClient) {
+        val audioFormat = if (isMuxedProgressive) {
+            null
+        } else {
+            reachableAudioFormat ?: preferredAudio
+        }
+        if (!isMuxedProgressive) {
             checkNotNull(audioFormat) { "YouTube returned no reachable compatible audio stream" }
         }
+
+        // If adaptive streams from the default client returned 403/unavailable on probe,
+        // try IOS adaptive client (up to 4K/HDR) first, then IOS_PRODUCER as last resort.
+        if (!isMuxedProgressive && !forceIosClient && !forceIosProducerClient &&
+            (reachableVideoFormat == null || reachableAudioFormat == null)
+        ) {
+            val iosAdaptiveResult = fetchVideoPlaybackStreams(
+                videoId = videoId,
+                forceIosClient = true,
+                session = session,
+            ).getOrNull()
+            if (iosAdaptiveResult != null && !iosAdaptiveResult.isMuxedProgressive) {
+                return@runCatching iosAdaptiveResult
+            }
+        }
+        if (!isMuxedProgressive && !forceIosProducerClient &&
+            (reachableVideoFormat == null || reachableAudioFormat == null)
+        ) {
+            val fallbackResult = fetchVideoPlaybackStreams(
+                videoId = videoId,
+                forceAndroidClient = false,
+                forceIosProducerClient = true,
+                session = session,
+            ).getOrNull()
+            if (fallbackResult != null && !fallbackResult.isMuxedProgressive) {
+                return@runCatching fallbackResult
+            }
+            if (fallbackResult != null && reachableVideoFormat == null) {
+                return@runCatching fallbackResult
+            }
+        }
+
+        val loudnessDb = response.optJSONObject("playerConfig")
+            ?.optJSONObject("audioConfig")
+            ?.optDouble("loudnessDb", Double.NaN)
+            ?.takeIf { !it.isNaN() && it.isFinite() }
+            ?: entries.firstOrNull { it.optString("url") == audioFormat?.url }
+                ?.optDouble("loudnessDb", Double.NaN)
+                ?.takeIf { !it.isNaN() && it.isFinite() }
 
         val captionTracks = response
             .optJSONObject("captions")
@@ -1191,10 +1517,34 @@ object InnerTubeClient {
             publishDate = publishDate,
             durationSeconds = durationSeconds,
             playbackUserAgent = playbackUserAgent,
-            isMuxedProgressive = forceIosProducerClient,
+            isMuxedProgressive = isMuxedProgressive,
+            loudnessDb = loudnessDb,
         )
     }.onFailure {
         Log.e(TAG, "fetchVideoPlaybackStreams failed for videoId=$videoId", it)
+    }
+
+    private fun isHdrVideoFormat(format: JSONObject): Boolean {
+        val colorInfo = format.optJSONObject("colorInfo")
+        val transfer = colorInfo?.optString("transferCharacteristics").orEmpty()
+        if (transfer == "COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084" ||
+            transfer == "COLOR_TRANSFER_CHARACTERISTICS_ARIB_STD_B67"
+        ) {
+            return true
+        }
+        val mime = format.optString("mimeType").lowercase(Locale.ROOT)
+        return mime.contains("vp09.02") || mime.contains("vp09.03")
+    }
+
+    private fun videoCodecRank(mimeType: String): Int {
+        val lower = mimeType.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("vp9") || lower.contains("vp09") -> 4
+            lower.contains("avc1") -> 3
+            lower.contains("av01") -> 2
+            lower.contains("vp8") -> 1
+            else -> 0
+        }
     }
 
     fun fetchSponsorSegments(videoId: String): Result<List<SponsorSegment>> = runCatching {
@@ -1251,7 +1601,7 @@ object InnerTubeClient {
         session: YouTubeSession,
     ): Result<Unit> = runCatching {
         require(videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) { "Invalid YouTube video ID" }
-        val response = fetchPlayerResponse(videoId)
+        val (response, _) = fetchPlayerResponse(videoId)
         val playbackTracking = response.optJSONObject("playbackTracking")
             ?: throw IllegalStateException("YouTube returned no playback tracking data")
         val cpnAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
@@ -1406,7 +1756,7 @@ object InnerTubeClient {
             else -> languageCode.uppercase(Locale.ROOT).ifBlank { "Unknown" }
         }
 
-    private fun buildAndroidVrContext(): JSONObject {
+    private fun buildAndroidVrContext(visitorData: String? = null): JSONObject {
         val client = JSONObject()
             .put("clientName", "ANDROID_VR")
             .put("clientVersion", ANDROID_VR_CLIENT_VERSION)
@@ -1418,10 +1768,13 @@ object InnerTubeClient {
             .put("osVersion", "12L")
             .put("androidSdkVersion", 32)
             .put("userAgent", ANDROID_VR_USER_AGENT)
+            .apply {
+                if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
+            }
         return JSONObject().put("client", client)
     }
 
-    private fun buildAndroidContext(): JSONObject {
+    private fun buildAndroidContext(visitorData: String? = null): JSONObject {
         val client = JSONObject()
             .put("clientName", "ANDROID")
             .put("clientVersion", ANDROID_CLIENT_VERSION)
@@ -1431,10 +1784,31 @@ object InnerTubeClient {
             .put("osName", "Android")
             .put("osVersion", "15")
             .put("platform", "MOBILE")
+            .apply {
+                if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
+            }
         return JSONObject().put("client", client)
     }
 
-    private fun buildIosProducerContext(): JSONObject {
+    private fun buildIosContext(visitorData: String? = null): JSONObject {
+        val client = JSONObject()
+            .put("clientName", "IOS")
+            .put("clientVersion", IOS_CLIENT_VERSION)
+            .put("hl", "uk")
+            .put("gl", "UA")
+            .put("deviceMake", "Apple")
+            .put("deviceModel", "iPhone16,2")
+            .put("userAgent", IOS_USER_AGENT)
+            .put("osName", "iPhone")
+            .put("osVersion", "18.3.2.22D82")
+            .put("platform", "MOBILE")
+            .apply {
+                if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
+            }
+        return JSONObject().put("client", client)
+    }
+
+    private fun buildIosProducerContext(visitorData: String? = null): JSONObject {
         val client = JSONObject()
             .put("clientName", "IOS_PRODUCER")
             .put("clientVersion", IOS_PRODUCER_CLIENT_VERSION)
@@ -1446,6 +1820,9 @@ object InnerTubeClient {
             .put("osName", "iPhone")
             .put("osVersion", "18.6.2.22G100")
             .put("platform", "MOBILE")
+            .apply {
+                if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
+            }
         return JSONObject().put("client", client)
     }
 

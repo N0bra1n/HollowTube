@@ -14,10 +14,14 @@
 
 > **Важливо:** Проєкт створений виключно для особистого, навчального та дослідницького використання. Деталі — у розділі [Правова інформація та відмова від відповідальності](#правова-інформація-та-відмова-від-відповідальності).
 
-## Знімок екрана
+## Знімки екрана
 
 <p align="center">
-  <img src="docs/images/home-screen.jpg" alt="Головний екран HollowTube" width="280" />
+  <img src="docs/images/home-screen.jpg" alt="Головний екран HollowTube" width="240" />
+  &nbsp;
+  <img src="docs/images/player-screen.jpg" alt="Відеоплеєр HollowTube" width="240" />
+  &nbsp;
+  <img src="docs/images/channel-screen.jpg" alt="Профіль каналу HollowTube" width="240" />
 </p>
 
 ## Поточна версія

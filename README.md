@@ -17,7 +17,11 @@
 ## Preview
 
 <p align="center">
-  <img src="docs/images/home-screen.jpg" alt="HollowTube Home Screen" width="280" />
+  <img src="docs/images/home-screen.jpg" alt="HollowTube Home Screen" width="240" />
+  &nbsp;
+  <img src="docs/images/player-screen.jpg" alt="HollowTube Video Player" width="240" />
+  &nbsp;
+  <img src="docs/images/channel-screen.jpg" alt="HollowTube Channel Profile" width="240" />
 </p>
 
 ## Current Version
